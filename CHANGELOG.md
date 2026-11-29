@@ -7,7 +7,7 @@
 - **Swap on the server**: `remote-dev swap status|check|add|remove`, and the installer asks (or `--add-swap`, `--swap-size`) when the server is short of memory and has no swap. Uses `sudo` on the server; the password is typed in your terminal and never seen by the kit. Only a swap file the kit created can be removed.
 - `remote-dev doctor` reports the server's free memory and swap, and whether connection sharing is on.
 - README: new-server step by step, "Slow or timing out on a fast internet connection", "The first window dies when I open another one".
-- LICENSE, CHANGELOG, and a GitHub Actions workflow that runs the test-suite.
+- LICENSE and CHANGELOG.
 
 ### Changed
 - Examples, defaults and documentation no longer assume any particular server, user or project.

@@ -553,7 +553,6 @@ remote-dev-kit/
 ├── lib/common.sh         shared helpers: config parsing, mount detection, path mapping, SSH config edits, .vsix packaging
 ├── examples/config.example
 ├── CHANGELOG.md · LICENSE
-├── .github/workflows/tests.yml   runs the test-suite on every push
 └── tests/
     ├── run-tests.sh      offline test-suite
     └── guard.test.js     logic tests for the extension (mocked VS Code API)
