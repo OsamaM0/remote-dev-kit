@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# X-Managed-By=remote-dev-kit
+# `code` wrapper installed by remote-dev-kit.
+#
+# A folder opened through the sshfs mount gives a LOCAL VS Code window: its terminal, Git and
+# extensions run on this machine. So when `code` is asked to open a folder inside the mount,
+# open it through Remote-SSH instead. Everything else goes straight to the real `code`.
+#
+# Escape hatch (open locally on purpose):   REMOTE_DEV_LOCAL=1 code <folder>
+set -u
+
+SELF=$(readlink -f -- "${BASH_SOURCE[0]}")
+HERE=$(dirname -- "$SELF")
+# shellcheck source=../lib/common.sh
+source "$HERE/../lib/common.sh"
+
+find_real_code || { echo "code: the real VS Code CLI was not found in PATH" >&2; exit 127; }
+
+if [[ -z "${REMOTE_DEV_LOCAL:-}" && -x "$HERE/remote-dev" ]]; then
+    inside=0 outside=0 target=""
+    for a in "$@"; do
+        case $a in
+            # Anything that is not a plain "open this folder" request is none of our business.
+            --remote | --remote=* | --folder-uri | --folder-uri=* | --file-uri | --file-uri=* | \
+            --install-extension | --install-extension=* | --uninstall-extension | --uninstall-extension=* | \
+            --list-extensions | --diff | -d | --merge | -m | --add | -a | --goto | -g | --wait | -w | \
+            --status | -s | --version | -v | --help | -h | tunnel | serve-web | --tunnel*)
+                exec "$REAL_CODE" "$@" ;;
+            -*) ;;                                  # harmless flags: -n, -r, --new-window, …
+            *)
+                [[ -e $a ]] || continue
+                if "$HERE/remote-dev" path "$a" >/dev/null 2>&1; then
+                    inside=$((inside + 1)); target=$a
+                else
+                    outside=$((outside + 1))
+                fi ;;
+        esac
+    done
+    if ((inside == 1 && outside == 0)); then
+        echo "remote-dev: '$target' is on the server — opening it through Remote-SSH (REMOTE_DEV_LOCAL=1 code … opens it locally)." >&2
+        exec "$HERE/remote-dev" code "$target"
+    fi
+fi
+
+exec "$REAL_CODE" "$@"

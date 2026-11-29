@@ -1,0 +1,816 @@
+#!/usr/bin/env bash
+# remote-dev — daily driver for the remote development workstation.
+# Run `remote-dev help` for the command list.
+set -euo pipefail
+
+SELF=$(readlink -f -- "${BASH_SOURCE[0]}")
+LIB="$(dirname -- "$SELF")/../lib/common.sh"
+[[ -r $LIB ]] || { echo "remote-dev: cannot find $LIB" >&2; exit 1; }
+# shellcheck source=../lib/common.sh
+source "$LIB"
+DRY_RUN="${REMOTE_DEV_DRY_RUN:-0}"
+
+usage() {
+    cat <<EOF
+remote-dev $RDK_VERSION — work on your remote server as if it were local.
+
+Usage: remote-dev <command> [arguments]
+
+Open things
+  code  [PATH | -r REMOTE_PATH]    open VS Code (Remote - SSH) on the folder
+  term  [PATH | -r REMOTE_PATH]    open a new terminal window on the server, in the folder
+  shell [PATH | -r REMOTE_PATH]    SSH into the folder in THIS terminal
+  run   [PATH | -r REMOTE_PATH] -- COMMAND...
+                                   run one command on the server in the folder
+                                   (e.g. remote-dev run -- docker compose ps)
+  path  [PATH]                     print the remote path that PATH maps to
+
+PATH is a local path under the mount point. With no PATH, the current directory is
+used when it is inside the mount, otherwise the default project from the config.
+
+Mount
+  mount [--foreground]             mount the remote folder (repairs a stale mount)
+  umount                           unmount it
+
+Write access on the server
+  access [status|check|grant|revoke] [PATH | -r REMOTE_PATH]
+                                   see who owns the mounted folder, make it yours when it is read-only
+                                   ("Permission denied" in ~/DEV-SERVER), or put the old owners back
+
+VS Code protection
+  guard [status|install|uninstall] [--all | PROFILE...]
+                                   manage the Remote Dev Guard extension in the default profile,
+                                   the configured profile, and any profiles you name (--all = every one)
+
+Speed
+  speed [status|on|off|reset]      SSH connection sharing: one handshake, then every command reuses it.
+                                   Fixes "slow / timed out" on a fast internet link with high latency.
+
+Server memory
+  swap [status|add|remove] [--size 4G] [--path /swapfile] [--yes] [--dry-run]
+                                   add a swap file on the server so a full server slows down instead of
+                                   killing a VS Code window (uses sudo THERE; you type its password)
+
+Diagnostics
+  status                           one-screen summary
+  doctor                           check everything, explain what to fix
+  config                           show the effective configuration
+
+Housekeeping
+  uninstall [options]              remove remote-dev-kit (see: remote-dev uninstall --help)
+  version | help
+
+Docs: $RDK_SHARE/README.md
+
+Environment: REMOTE_DEV_CONFIG (config file), REMOTE_DEV_DRY_RUN=1 (print instead of launching),
+REMOTE_DEV_TERMINAL (terminal emulator to use).
+EOF
+}
+
+# ------------------------------------------------------------- openers ----
+# Runs on the server: cd, then replace the shell with the user's login shell.
+remote_cd_cmd() {
+    local q
+    printf -v q '%q' "$1"
+    printf 'cd -- %s || { echo "[remote-dev] directory not found: %s" >&2; exit 98; }; exec "${SHELL:-bash}" -l' "$q" "$q"
+}
+
+# Wrapper that keeps the window open when SSH itself fails, so the error stays readable.
+TERM_WRAPPER='ssh -t "$1" "$2"; rc=$?; case $rc in 255|98) printf "\n[remote-dev] could not open the session (exit %s). Press Enter to close... " "$rc"; read -r _;; esac; exit "$rc"'
+
+launch_terminal() {
+    local t=${REMOTE_DEV_TERMINAL:-}
+    if [[ -z $t ]]; then
+        for t in ptyxis gnome-terminal konsole xfce4-terminal x-terminal-emulator xterm; do
+            if command -v "$t" >/dev/null 2>&1; then break; fi
+            t=""
+        done
+    fi
+    [[ -n $t ]] || die "No terminal emulator found. Install one or set REMOTE_DEV_TERMINAL."
+    case "$(basename -- "$t")" in
+        ptyxis | gnome-terminal) run "$t" -- "$@" ;;
+        xfce4-terminal)          run "$t" -x "$@" ;;
+        *)                       run "$t" -e "$@" ;;
+    esac
+}
+
+open_terminal() { launch_terminal bash -c "$TERM_WRAPPER" remote-dev "$1" "$(remote_cd_cmd "$2")"; }
+
+open_code() {
+    # Always the REAL code: our own wrapper would hand a mount path straight back to us.
+    find_real_code || die "VS Code CLI ('code') not found in PATH."
+    local pa=()
+    if [[ -n $VSCODE_PROFILE ]]; then
+        pa=(--profile "$VSCODE_PROFILE")
+        if [[ "$DRY_RUN" != 1 ]] && ! vscode_profile_exists "$VSCODE_PROFILE"; then
+            die "The VS Code profile '$VSCODE_PROFILE' does not exist. Existing profiles: $(vscode_profiles | paste -sd, -). Fix VSCODE_PROFILE in $RDK_CONFIG."
+        fi
+    fi
+    if [[ "$DRY_RUN" != 1 ]]; then
+        local exts
+        exts=$("$REAL_CODE" --list-extensions "${pa[@]}" 2>/dev/null || true)
+        grep -qix -- "$RDK_EXT" <<<"$exts" ||
+            die "The VS Code extension 'Remote - SSH' is not installed${VSCODE_PROFILE:+ in the profile '$VSCODE_PROFILE'}. Install it with: code --install-extension $RDK_EXT${VSCODE_PROFILE:+ --profile '$VSCODE_PROFILE'}"
+    fi
+    run "$REAL_CODE" "${pa[@]}" --new-window --remote "ssh-remote+$1" "$2"
+}
+
+# ---------------------------------------------------- target resolution ----
+REST_ARGS=()
+
+# parse_target [PATH | -r REMOTE_PATH] [-- REST...]  → R_HOST / R_PATH, REST_ARGS
+parse_target() {
+    local remote="" local_path=""
+    REST_ARGS=()
+    while (($#)); do
+        case $1 in
+            -r | --remote) [[ $# -ge 2 ]] || die "$1 needs a path"; remote=$2; shift 2 ;;
+            --) shift; REST_ARGS=("$@"); break ;;
+            -*) die "Unknown option: $1" ;;
+            *)  [[ -z $local_path ]] || die "Only one PATH is allowed"; local_path=$1; shift ;;
+        esac
+    done
+
+    if [[ -n $remote ]]; then
+        [[ $remote == /* ]] || die "--remote needs an absolute path on the server"
+        R_HOST=$SSH_HOST
+        R_PATH=$remote
+    elif [[ -n $local_path ]]; then
+        [[ -d $local_path ]] || local_path=$(dirname -- "$local_path")
+        resolve_local "$local_path" || die "$R_ERR"
+    elif resolve_local "$PWD" 2>/dev/null; then
+        :   # current directory is inside the mount
+    else
+        resolve_default
+    fi
+}
+
+no_rest() { ((${#REST_ARGS[@]} == 0)) || die "Unexpected arguments after --"; }
+
+# ------------------------------------------------------------ commands ----
+cmd_code()  { load_config; parse_target "$@"; no_rest; open_code "$R_HOST" "$R_PATH"; }
+cmd_term()  { load_config; parse_target "$@"; no_rest; open_terminal "$R_HOST" "$R_PATH"; }
+cmd_shell() { load_config; parse_target "$@"; no_rest; run ssh -t "$R_HOST" "$(remote_cd_cmd "$R_PATH")"; }
+
+cmd_run() {
+    load_config
+    parse_target "$@"
+    ((${#REST_ARGS[@]})) || die "usage: remote-dev run [PATH | -r REMOTE_PATH] -- COMMAND..."
+    local q c flags=()
+    printf -v q '%q' "$R_PATH"
+    printf -v c '%q ' "${REST_ARGS[@]}"
+    [[ -t 0 ]] && flags=(-t)
+    run ssh "${flags[@]}" "$R_HOST" "cd -- $q && $c"
+}
+
+cmd_path() {
+    load_config
+    parse_target "$@"; no_rest
+    printf '%s\n' "$R_PATH"
+}
+
+# Entry point for the Files (Nautilus) right-click scripts.
+cmd_nautilus() {
+    local action=${1:-code} target uri
+    export REMOTE_DEV_GUI=1
+    load_config
+    target=${NAUTILUS_SCRIPT_SELECTED_FILE_PATHS:-}
+    target=${target%%$'\n'*}
+    if [[ -z $target ]]; then
+        uri=${NAUTILUS_SCRIPT_CURRENT_URI:-}
+        [[ $uri == file://* ]] || die "Cannot detect the current folder (only local folders are supported)."
+        target=$(url_decode "${uri#file://}")
+    fi
+    [[ -d $target ]] || target=$(dirname -- "$target")
+    resolve_local "$target" || die "$R_ERR"
+    case $action in
+        code) open_code "$R_HOST" "$R_PATH" ;;
+        term) open_terminal "$R_HOST" "$R_PATH" ;;
+        *)    die "Unknown action: $action" ;;
+    esac
+}
+
+cmd_mount() {
+    local fg=0
+    while (($#)); do
+        case $1 in
+            -f | --foreground) fg=1 ;;
+            *) die "Unknown option: $1" ;;
+        esac
+        shift
+    done
+    load_config
+    if is_mounted; then
+        if mount_healthy; then
+            ok "Already mounted: $MNT_SOURCE → $LOCAL_MOUNT"
+            return 0
+        fi
+        warn "Stale mount at $LOCAL_MOUNT — remounting"
+        fuse_umount z || true
+    fi
+    run mkdir -p -- "$LOCAL_MOUNT"
+    if [[ "$DRY_RUN" != 1 && -n "$(ls -A -- "$LOCAL_MOUNT" 2>/dev/null)" ]]; then
+        die "Mount point $LOCAL_MOUNT is not empty. Move its contents away first — mounting would hide them."
+    fi
+    local opts="reconnect,ServerAliveInterval=15,ServerAliveCountMax=3" args
+    [[ -z $MOUNT_OPTIONS ]] || opts+=",$MOUNT_OPTIONS"
+    args=("$SSH_HOST:$REMOTE_ROOT" "$LOCAL_MOUNT" -o "$opts")
+    if ((fg)); then
+        run sshfs "${args[@]}" -o BatchMode=yes -f
+    else
+        run sshfs "${args[@]}"
+        ok "Mounted $SSH_HOST:$REMOTE_ROOT → $LOCAL_MOUNT"
+    fi
+}
+
+cmd_umount() {
+    load_config
+    if ! is_mounted; then info "Not mounted: $LOCAL_MOUNT"; return 0; fi
+    fuse_umount || { warn "Busy — trying a lazy unmount"; fuse_umount z; }
+    ok "Unmounted $LOCAL_MOUNT"
+}
+
+cmd_config() {
+    load_config
+    cat <<EOF
+config file : $RDK_CONFIG
+SSH_HOST    : $SSH_HOST
+REMOTE_ROOT : $REMOTE_ROOT
+LOCAL_MOUNT : $LOCAL_MOUNT
+PROJECT     : ${PROJECT:-<none: the remote root itself>}
+LABEL       : $LABEL
+VSCODE_PROF : ${VSCODE_PROFILE:-<default profile>}
+MOUNT_OPTS  : ${MOUNT_OPTIONS:-<none>}
+EOF
+}
+
+ssh_probe() {
+    local dir=$1 probe qdir qroot
+    printf -v qdir '%q' "$dir"
+    printf -v qroot '%q' "$REMOTE_ROOT"
+    probe='printf "%s\n" "$(id -un)" "$(hostname)" "$HOME"; [ -d __DIR__ ] && echo yes || echo no; { command -v curl || command -v wget; } >/dev/null 2>&1 && echo yes || echo no; [ -w __ROOT__ ] && echo yes || echo no'
+    # memory (kB): available, total, swap — a swapless, nearly full server SIGKILLs VS Code windows
+    probe+='; printf "%s\n" "$(sed -n "s/^MemAvailable: *\([0-9]*\) .*/\1/p" /proc/meminfo)" "$(sed -n "s/^MemTotal: *\([0-9]*\) .*/\1/p" /proc/meminfo)" "$(sed -n "s/^SwapTotal: *\([0-9]*\) .*/\1/p" /proc/meminfo)"'
+    probe=${probe//__DIR__/$qdir}
+    probe=${probe//__ROOT__/$qroot}
+    ssh -o BatchMode=yes -o ConnectTimeout=8 "$SSH_HOST" "$probe" 2>&1
+}
+
+# seconds (millisecond precision) taken by `ssh HOST true` with the given extra ssh options
+ssh_timed() {
+    local t0=$EPOCHREALTIME t1
+    ssh -o BatchMode=yes -o ConnectTimeout=25 "$@" "$SSH_HOST" true >/dev/null 2>&1 || return 1
+    t1=$EPOCHREALTIME
+    awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.1f", b - a}'
+}
+
+# speed [status|on|off|reset] — SSH connection sharing (see lib/common.sh)
+cmd_speed() {
+    load_config
+    local sub=${1:-status}
+    case $sub in
+        status)
+            if ssh_mux_active "$SSH_HOST"; then
+                if ssh_mux_managed "$SSH_HOST"; then ok "Connection sharing is ON for '$SSH_HOST' (set by remote-dev-kit)"; else ok "Connection sharing is ON for '$SSH_HOST' (your own ~/.ssh/config)"; fi
+            else
+                warn "Connection sharing is OFF for '$SSH_HOST' — every ssh, terminal and VS Code step pays a full handshake. Fix: remote-dev speed on"
+            fi
+            local fresh shared
+            fresh=$(ssh_timed -o ControlMaster=no -o ControlPath=none) || { fail "Cannot reach '$SSH_HOST' — run: remote-dev doctor"; return 1; }
+            info "A brand-new SSH connection takes ${fresh}s here (that is latency, not bandwidth)"
+            if ssh_mux_active "$SSH_HOST"; then
+                ssh_timed >/dev/null || true # make sure a shared connection is open
+                shared=$(ssh_timed) || shared="?"
+                info "Reusing the shared connection takes ${shared}s"
+            fi
+            ;;
+        on)
+            if ssh_mux_active "$SSH_HOST"; then ok "Connection sharing is already on for '$SSH_HOST'"; else ssh_config_add_mux "$SSH_HOST"; fi
+            info "New connections use it at once. The sshfs mount keeps its old connection until: remote-dev umount && remote-dev mount"
+            ;;
+        off)
+            if ssh_mux_managed "$SSH_HOST"; then
+                ssh -O exit "$SSH_HOST" >/dev/null 2>&1 || true
+                ssh_config_remove_mux "$SSH_HOST"
+            elif ssh_mux_active "$SSH_HOST"; then
+                warn "Connection sharing for '$SSH_HOST' comes from your own ~/.ssh/config, not from remote-dev-kit — not touching it."
+            else
+                ok "Connection sharing is already off for '$SSH_HOST'"
+            fi
+            ;;
+        reset)
+            # A shared connection can hang for a minute or two after the network changes or the laptop sleeps.
+            if ssh -O exit "$SSH_HOST" >/dev/null 2>&1; then ok "Closed the shared connection; the next command opens a fresh one"; else ok "No shared connection was open"; fi
+            ;;
+        *) die "Usage: remote-dev speed [status|on|off|reset]" ;;
+    esac
+}
+
+cmd_status() {
+    load_config
+    resolve_default
+    cmd_config
+    echo
+    if is_mounted; then
+        if mount_healthy; then ok "Mounted ($MNT_SOURCE)"; else fail "Mounted but STALE — run: remote-dev mount"; fi
+    else
+        warn "Not mounted — run: remote-dev mount"
+    fi
+    local out
+    if out=$(ssh_probe "$R_PATH"); then
+        ok "SSH works: $(sed -n 1p <<<"$out")@$(sed -n 2p <<<"$out")"
+    else
+        fail "SSH to '$SSH_HOST' failed — run: remote-dev doctor"
+    fi
+}
+
+cmd_doctor() {
+    load_config
+    local bad=0 warns=0 t out rc=0 fm
+    pass() { ok "$*"; }
+    flag() { fail "$*"; bad=$((bad + 1)); }
+    note() { warn "$*"; warns=$((warns + 1)); }
+
+    step "Configuration"
+    pass "Config: $RDK_CONFIG"
+    cmd_config | sed -n '2,7p' | sed 's/^/    /'
+
+    step "Local tools"
+    for t in ssh sshfs; do
+        if command -v "$t" >/dev/null 2>&1; then pass "$t"; else flag "$t not found — sudo apt install openssh-client sshfs"; fi
+    done
+    fm=$(command -v fusermount3 || command -v fusermount || true)
+    if [[ -n $fm ]]; then pass "$(basename "$fm")"; else flag "fusermount not found — sudo apt install fuse3"; fi
+
+    if find_real_code; then
+        pass "VS Code CLI ($REAL_CODE)"
+        local pa=() exts where="default profile"
+        if [[ -n $VSCODE_PROFILE ]]; then
+            if vscode_profile_exists "$VSCODE_PROFILE"; then
+                pa=(--profile "$VSCODE_PROFILE")
+                where="profile '$VSCODE_PROFILE'"
+                pass "VS Code profile '$VSCODE_PROFILE' exists"
+            else
+                flag "VS Code profile '$VSCODE_PROFILE' not found (existing: $(vscode_profiles | paste -sd, -)) — fix VSCODE_PROFILE in $RDK_CONFIG"
+            fi
+        fi
+        exts=$("$REAL_CODE" --list-extensions "${pa[@]}" 2>/dev/null || true)
+        if grep -qix -- "$RDK_EXT" <<<"$exts"; then
+            pass "VS Code extension $RDK_EXT ($where)"
+        else
+            flag "VS Code extension missing in the $where — code --install-extension $RDK_EXT${pa[*]:+ ${pa[*]}}"
+        fi
+        if grep -qix -- "$RDK_GUARD_ID" <<<"$exts"; then
+            pass "Remote Dev Guard extension ($where): reopens local windows on the server"
+        else
+            note "Remote Dev Guard is not installed in the $where — a folder opened from inside VS Code stays local there. Re-run ./install.sh"
+        fi
+    else
+        flag "VS Code CLI ('code') not found in PATH"
+    fi
+    local first_code
+    first_code=$(command -v code 2>/dev/null || true)
+    if [[ -n $first_code && "$(readlink -f -- "$first_code")" == "$RDK_SHARE/bin/code-shim" ]]; then
+        pass "'code <folder in the mount>' opens through Remote-SSH (wrapper active)"
+    else
+        note "The 'code' wrapper is not first in PATH — 'code .' inside $LOCAL_MOUNT would open a LOCAL window. Re-run ./install.sh"
+    fi
+
+    local term=${REMOTE_DEV_TERMINAL:-}
+    if [[ -z $term ]]; then
+        for t in ptyxis gnome-terminal konsole xfce4-terminal x-terminal-emulator xterm; do
+            if command -v "$t" >/dev/null 2>&1; then term=$t; break; fi
+        done
+    fi
+    if [[ -n $term ]]; then pass "Terminal emulator: $term"; else flag "No terminal emulator found"; fi
+    if command -v zenity >/dev/null 2>&1; then pass "zenity (error dialogs)"; else note "zenity missing — errors from Files won't show a dialog (sudo apt install zenity)"; fi
+    [[ ":$PATH:" == *":$RDK_BIN_DIR:"* ]] && pass "$RDK_BIN_DIR is in PATH" || note "$RDK_BIN_DIR is not in PATH — add it to ~/.profile"
+
+    step "Server ($SSH_HOST)"
+    resolve_default
+    out=$(ssh_probe "$R_PATH") || rc=$?
+    if ((rc != 0)); then
+        flag "Cannot connect with key-based SSH (exit $rc): $(tail -n1 <<<"$out")"
+        info "Try: ssh $SSH_HOST    — if it asks for a password, run: ssh-copy-id $SSH_HOST"
+        info "     key with a passphrase? load it first: ssh-add"
+    else
+        local L=()
+        mapfile -t L <<<"$out"
+        pass "Connected as ${L[0]:-?}@${L[1]:-?} (home ${L[2]:-?})"
+        if ssh_mux_active "$SSH_HOST"; then
+            pass "SSH connection sharing is on (one handshake, then commands reuse it)"
+        else
+            note "SSH connection sharing is off: every ssh, terminal and VS Code step pays a full handshake — seconds on a high-latency link even with fast internet. Fix: remote-dev speed on"
+        fi
+        if [[ ${L[3]:-} == yes ]]; then pass "Default folder exists: $R_PATH"; else flag "Default folder missing on server: $R_PATH"; fi
+        if [[ ${L[4]:-} == yes ]]; then pass "curl/wget present (VS Code Server needs one)"; else flag "Neither curl nor wget on the server — VS Code Server cannot install"; fi
+        if [[ ${L[5]:-} == no ]]; then
+            note "'${L[0]:-?}' cannot write in $REMOTE_ROOT, so creating folders or cloning directly in $LOCAL_MOUNT fails with 'Permission denied'. Fix: remote-dev access grant"
+        elif [[ ${L[5]:-} == yes ]]; then
+            pass "'${L[0]:-?}' can write in $REMOTE_ROOT (create folders, clone repositories)"
+        fi
+        local mem_avail=${L[6]:-} mem_total=${L[7]:-} swap=${L[8]:-0}
+        if [[ $mem_avail =~ ^[0-9]+$ && $mem_total =~ ^[0-9]+$ ]]; then
+            [[ $swap =~ ^[0-9]+$ ]] || swap=0
+            mem_avail=$((mem_avail / 1024)); mem_total=$((mem_total / 1024)); swap=$((swap / 1024))
+            if ((mem_avail < 1500 && swap == 0)); then
+                note "Server memory is tight: ${mem_avail} MB available of ${mem_total} MB and NO swap. Every extra VS Code window adds roughly 400-600 MB; when memory runs out the kernel SIGKILLs a window's extension host, so 'the first window dies when I open a second project'. Use ONE window (File > Add Folder to Workspace), close what you don't need, or add swap: remote-dev swap add. See README: 'The first window dies when I open another one'."
+            else
+                pass "Server memory: ${mem_avail} MB available of ${mem_total} MB (swap ${swap} MB)"
+            fi
+        fi
+    fi
+
+    step "Files integration (sshfs mount)"
+    if is_mounted; then
+        if mount_healthy; then pass "Mounted: $MNT_SOURCE → $LOCAL_MOUNT"; else flag "Mount is stale — run: remote-dev mount"; fi
+        local expect="$SSH_HOST:${REMOTE_ROOT%/}" have=${MNT_SOURCE%/}
+        [[ $have == "$expect" ]] || note "Mounted source '$MNT_SOURCE' differs from the config ('$SSH_HOST:$REMOTE_ROOT'). Right-click actions follow the live mount."
+    else
+        note "Not mounted ($LOCAL_MOUNT) — right-click actions need it. Run: remote-dev mount"
+    fi
+    local nf=0
+    for t in "Open in VS Code (Remote)" "Open Remote Terminal Here"; do
+        [[ -x "$RDK_NAUTILUS_DIR/$t" ]] && nf=$((nf + 1))
+    done
+    if ((nf == 2)); then pass "Right-click scripts installed"; else note "Right-click scripts missing — re-run ./install.sh"; fi
+
+    echo
+    if ((bad == 0)); then
+        ok "All good ($warns warning(s))."
+    else
+        fail "$bad problem(s), $warns warning(s)."
+    fi
+    return $((bad > 255 ? 255 : bad))
+}
+
+# ------------------------------------------------- write access (server permissions) ----
+# The mount runs as the SSH user. If that user does not own the mounted folder, creating anything
+# at its top level fails with "Permission denied" — and `sudo` on THIS machine cannot help, because
+# sshfs performs every operation as the SSH user on the server. The fix has to happen on the server.
+access_target() { # [PATH | -r REMOTE_PATH]  → R_HOST / R_PATH (default: the mounted root)
+    local remote="" local_path=""
+    while (($#)); do
+        case $1 in
+            -r | --remote) [[ $# -ge 2 ]] || die "$1 needs a path"; remote=$2; shift 2 ;;
+            -*) die "Unknown option: $1" ;;
+            *)  local_path=$1; shift ;;
+        esac
+    done
+    if [[ -n $remote ]]; then
+        [[ $remote == /* ]] || die "--remote needs an absolute path on the server"
+        R_HOST=$SSH_HOST; R_PATH=$remote
+    elif [[ -n $local_path ]]; then
+        [[ -d $local_path ]] || local_path=$(dirname -- "$local_path")
+        resolve_local "$local_path" || die "$R_ERR"
+    else
+        resolve_local "$LOCAL_MOUNT" 2>/dev/null || { R_HOST=$SSH_HOST; R_PATH=$REMOTE_ROOT; }
+    fi
+}
+
+access_do_probe() { # HOST PATH — fills A_*, or dies with a useful message
+    local rc=0
+    access_probe "$1" "$2" || rc=$?
+    case $rc in
+        0) ;;
+        3) die "Not found on the server: $2" ;;
+        *) die "Could not read $2 on $1: ${A_ERR:-exit $rc}" ;;
+    esac
+}
+
+cmd_access() {
+    local sub=${1:-status}
+    shift || true
+    load_config
+    case $sub in
+        status) access_status "$@" ;;
+        check)  access_check "$@" ;;
+        grant)  access_grant "$@" ;;
+        revoke) access_revoke "$@" ;;
+        *) die "usage: remote-dev access [status|check|grant|revoke] [PATH | -r REMOTE_PATH]" ;;
+    esac
+}
+
+access_check() { # exit 0 = writable, 1 = read-only, 2 = could not tell (quiet; used by the installer)
+    access_target "$@"
+    access_probe "$R_HOST" "$R_PATH" || return 2
+    [[ $A_WRITABLE == yes ]]
+}
+
+access_status() {
+    access_target "$@"
+    access_do_probe "$R_HOST" "$R_PATH"
+    printf 'Folder on the server : %s\nOwner / mode         : %s  %s\nYou connect as       : %s (group %s)\n' "$A_PATH" "$A_OWNER" "$A_MODE" "$A_USER" "$A_GROUP"
+    case $A_SUDO in
+        passwordless) printf 'sudo on the server   : yes, without a password\n' ;;
+        password)     printf 'sudo on the server   : yes, with your password\n' ;;
+        *)            printf 'sudo on the server   : no\n' ;;
+    esac
+    if [[ $A_WRITABLE == yes ]]; then
+        ok "'$A_USER' can write here — you can create folders and clone repositories in this folder."
+    else
+        fail "'$A_USER' can NOT write here. Creating folders / cloning directly in it fails with 'Permission denied'."
+        if [[ $A_SUDO == no ]]; then
+            info "'$A_USER' has no sudo on the server: ask an administrator to run   sudo chown $A_USER:$A_GROUP $A_PATH"
+        else
+            info "Fix:   remote-dev access grant        (changes the owner of $A_PATH to '$A_USER'; asks for your sudo password on the server)"
+        fi
+    fi
+}
+
+access_grant() {
+    local recursive=0 yes=$ASSUME_YES to="" args=() owner plan reply rc=0
+    while (($#)); do
+        case $1 in
+            --recursive | -R) recursive=1 ;;
+            --yes | -y)       yes=1 ;;
+            --dry-run)        DRY_RUN=1 ;;
+            --to)             [[ $# -ge 2 ]] || die "--to needs a user name"; to=$2; shift ;;
+            *)                args+=("$1") ;;
+        esac
+        shift
+    done
+    access_target "${args[@]}"
+    access_do_probe "$R_HOST" "$R_PATH"
+
+    [[ $A_ISDIR == yes ]] || die "$A_PATH is not a directory."
+    if access_denied_path "$A_PATH"; then
+        die "Refusing to change the owner of $A_PATH: it is a system directory. Grant a folder inside it instead (e.g. $A_PATH/projects)."
+    fi
+    to=${to:-$A_USER}
+    [[ $to =~ ^[a-z_][a-z0-9._-]*$ ]] || die "Invalid user name: $to"
+    owner=$to; [[ $to != "$A_USER" ]] || owner="$to:$A_GROUP"
+
+    if ((!recursive)) && [[ $A_OWNER == "$owner" || $A_OWNER == "$to:"* ]] && [[ $A_WRITABLE == yes ]]; then
+        ok "Nothing to do: $A_PATH already belongs to $A_OWNER and '$A_USER' can write there."
+        return 0
+    fi
+    if [[ $A_SUDO == no ]]; then
+        local rflag=""
+        ((!recursive)) || rflag="-R "
+        die "'$A_USER' has no sudo on the server. Ask an administrator to run:   sudo chown ${rflag}$owner $A_PATH"
+    fi
+
+    echo
+    printf '%s\n' "About to change the OWNER of a folder on $R_HOST:"
+    printf '  folder     : %s   (now %s, %s)\n' "$A_PATH" "$A_OWNER" "$A_MODE"
+    printf '  new owner  : %s\n' "$owner"
+    if ((recursive)); then
+        printf '  scope      : %s\n' "EVERYTHING inside it (chown -R)"
+        printf '%s\n' "  who owns what there now:"
+        ssh -o BatchMode=yes -o ConnectTimeout=10 "$R_HOST" "find $(printf '%q' "$A_PATH") -xdev -printf '%u:%g\n' 2>/dev/null | sort | uniq -c | sort -rn | head -8" 2>/dev/null | sed 's/^/      /' || true
+        warn "Services that run as their own user (Postgres, Odoo, nginx, Docker volumes…) may refuse to start if their files change owner. Prefer a narrower folder. The old owners are saved first, so 'remote-dev access revoke' can restore them."
+    else
+        printf '  scope      : %s\n' "this folder only (not its contents) — nothing inside changes"
+    fi
+    printf '  undo       : %s\n' "remote-dev access revoke"
+    printf '  how        : %s\n' "ssh -t $R_HOST sudo …   (you type the sudo password on the server; this tool never sees it)"
+
+    if [[ $DRY_RUN == 1 ]]; then
+        info "Dry run — nothing was changed."
+        return 0
+    fi
+    if [[ $A_SUDO == password ]] && ! is_tty; then
+        die "sudo on the server needs your password, so this must run in an interactive terminal."
+    fi
+    if [[ $yes != 1 ]]; then
+        is_tty || die "Confirmation needed: run this in a terminal, or pass --yes."
+        if ((recursive)); then
+            read -r -p "Type the folder path to confirm ($A_PATH): " reply || reply=""
+            [[ $reply == "$A_PATH" ]] || { info "Cancelled."; return 1; }
+        else
+            read -r -p "Proceed? [y/N] " reply || reply=""
+            [[ $reply =~ ^[Yy] ]] || { info "Cancelled."; return 1; }
+        fi
+    fi
+
+    ssh -tt "$R_HOST" "$(sudo_ssh_cmd "$ACCESS_GRANT_SCRIPT" "$owner" "$A_PATH" "$recursive" "$A_HOME/.remote-dev-kit/access" "$A_USER")" || rc=$?
+    ((rc == 0)) || die "The change failed (exit $rc). Nothing was changed if sudo was refused."
+
+    access_probe "$R_HOST" "$A_PATH" || true
+    if [[ $A_WRITABLE == yes ]]; then
+        ok "Done: '$A_USER' can now write in $A_PATH."
+        info "Files may take up to ~20 s to show the change (sshfs caches attributes). Undo any time: remote-dev access revoke"
+    else
+        warn "The owner was changed, but '$A_USER' still cannot write there — check the folder mode with: remote-dev access status"
+    fi
+}
+
+access_revoke() {
+    local yes=$ASSUME_YES manifest="" rc=0 reply count args=()
+    while (($#)); do
+        case $1 in
+            --yes | -y)     yes=1 ;;
+            --manifest)     [[ $# -ge 2 ]] || die "--manifest needs a file name"; manifest=$2; shift ;;
+            *)              args+=("$1") ;;
+        esac
+        shift
+    done
+    access_target "${args[@]}"
+    access_do_probe "$R_HOST" "$R_PATH"
+    local dir="$A_HOME/.remote-dev-kit/access"
+    if [[ -z $manifest ]]; then
+        printf -v q '%q' "$dir"
+        manifest=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$R_HOST" "ls -1t $q/access-*.tsv 2>/dev/null | head -n1" 2>/dev/null || true)
+        [[ -n $manifest ]] || die "No saved owners found on the server ($dir): nothing to undo."
+    elif [[ $manifest != /* ]]; then
+        manifest="$dir/$manifest"
+    fi
+    printf -v q '%q' "$manifest"
+    count=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$R_HOST" "tr -cd '\\0' <$q | wc -c" 2>/dev/null || echo "?")
+    echo
+    printf '%s\n' "About to restore the previous owners recorded in:"
+    printf '  %s   (%s entries)\n' "$manifest" "$count"
+    info "Only entries that existed at the time are restored; anything created since keeps its current owner."
+    if [[ $DRY_RUN == 1 ]]; then info "Dry run — nothing was changed."; return 0; fi
+    if [[ $A_SUDO == no ]]; then die "'$A_USER' has no sudo on the server."; fi
+    if [[ $A_SUDO == password ]] && ! is_tty; then die "sudo on the server needs your password, so this must run in an interactive terminal."; fi
+    if [[ $yes != 1 ]]; then
+        is_tty || die "Confirmation needed: run this in a terminal, or pass --yes."
+        read -r -p "Proceed? [y/N] " reply || reply=""
+        [[ $reply =~ ^[Yy] ]] || { info "Cancelled."; return 1; }
+    fi
+    ssh -tt "$R_HOST" "$(sudo_ssh_cmd "$ACCESS_REVOKE_SCRIPT" "$manifest")" || rc=$?
+    ((rc == 0)) || die "Restoring failed (exit $rc)."
+    ok "Previous owners restored."
+}
+
+# ------------------------------------------------------------- swap on the server ----
+# swap [status|check|add|remove] [--size 4G] [--path /swapfile] [--yes] [--dry-run]
+cmd_swap() {
+    local sub=${1:-status} size=4G path=/swapfile yes=$ASSUME_YES mb rc=0 reply
+    shift || true
+    load_config
+    while (($#)); do
+        case $1 in
+            --size)    [[ $# -ge 2 ]] || die "--size needs a value such as 4G or 2048M"; size=$2; shift ;;
+            --path)    [[ $# -ge 2 ]] || die "--path needs a file name"; path=$2; shift ;;
+            --yes | -y) yes=1 ;;
+            --dry-run) DRY_RUN=1 ;;
+            *)         die "Unknown option: $1" ;;
+        esac
+        shift
+    done
+    [[ $path =~ ^/[A-Za-z0-9._/-]+$ && $path != */ && $path != *..* ]] || die "Invalid --path (absolute, letters/digits/._- only, no spaces): $path"
+    mb=$(swap_size_mb "$size") || die "Invalid --size '$size': use a number with M or G, between 256M and 64G (default 4G)."
+
+    local prc=0
+    swap_probe "$SSH_HOST" "$path" || prc=$?
+    case $sub in
+        check)  # quiet, for the installer: 0 = fine, 1 = memory is tight and there is no swap, 2 = could not tell
+            ((prc == 0)) || return 2
+            ((S_SWAP > 0 || S_AVAIL >= 1500)) ;;
+        status)
+            ((prc == 0)) || die "Could not read the server's memory: ${S_ERR:-exit $prc}"
+            printf 'Server memory   : %s MB total, %s MB available\n' "$S_TOTAL" "$S_AVAIL"
+            if ((S_SWAP > 0)); then printf 'Swap            : %s MB active (%s)\n' "$S_SWAP" "${S_ACTIVE:-?}"; else printf 'Swap            : none\n'; fi
+            printf 'Free disk       : %s MB where %s would live\n' "$S_DISK" "$path"
+            case $S_SUDO in
+                passwordless) printf 'sudo on server  : yes, without a password\n' ;;
+                password)     printf 'sudo on server  : yes, with your password\n' ;;
+                *)            printf 'sudo on server  : no\n' ;;
+            esac
+            if ((S_SWAP > 0)); then
+                ok "The server has swap: memory pressure slows things down instead of killing a VS Code window."
+            elif ((S_AVAIL < 1500)); then
+                warn "Memory is tight and there is NO swap — a second VS Code window can get the first one killed. Fix:  remote-dev swap add"
+            else
+                info "No swap, but there is enough free memory for now. Add one anyway with:  remote-dev swap add"
+            fi
+            ;;
+        add)
+            ((prc == 0)) || die "Could not read the server's memory: ${S_ERR:-exit $prc}"
+            if ((S_SWAP > 0)) && [[ $S_PATHSTATE != active ]]; then
+                ok "The server already has ${S_SWAP} MB of swap (${S_ACTIVE:-?}): nothing to do. (Use --path to add another file.)"
+                return 0
+            fi
+            if [[ $S_PATHSTATE == active ]]; then ok "$path is already active swap: nothing to do."; return 0; fi
+            [[ $S_PATHSTATE == file ]] && die "$path already exists on the server and is not swap. Pick another file with --path, or remove it yourself."
+            [[ $S_SUDO != no ]] || die "'$S_USER' has no sudo on the server. Ask an administrator to run:  sudo fallocate -l ${mb}M $path && sudo chmod 600 $path && sudo mkswap $path && sudo swapon $path"
+            if ((S_DISK < mb + 2048)); then
+                die "Not enough free disk on the server: ${S_DISK} MB free, ${mb} MB wanted plus a 2048 MB safety margin. Try a smaller --size."
+            fi
+            echo
+            printf '%s\n' "About to add swap on $SSH_HOST:"
+            printf '  swap file : %s   (%s MB, mode 600, owned by root)\n' "$path" "$mb"
+            printf '  persist   : one line added to /etc/fstab (a backup is saved next to it)\n'
+            printf '  uses disk : %s MB of the %s MB free\n' "$mb" "$S_DISK"
+            printf '  effect    : memory pressure slows things down instead of the kernel killing processes\n'
+            printf '  undo      : %s\n' "remote-dev swap remove --path $path"
+            printf '  how       : %s\n' "ssh -t $SSH_HOST sudo …   (you type the sudo password on the server; this tool never sees it)"
+            if [[ $DRY_RUN == 1 ]]; then info "Dry run — nothing was changed."; return 0; fi
+            if [[ $S_SUDO == password ]] && ! is_tty; then die "sudo on the server needs your password, so this must run in an interactive terminal."; fi
+            if [[ $yes != 1 ]]; then
+                is_tty || die "Confirmation needed: run this in a terminal, or pass --yes."
+                read -r -p "Proceed? [y/N] " reply || reply=""
+                [[ $reply =~ ^[Yy] ]] || { info "Cancelled."; return 1; }
+            fi
+            ssh -tt "$SSH_HOST" "$(sudo_ssh_cmd "$SWAP_ADD_SCRIPT" "$mb" "$path")" || rc=$?
+            ((rc == 0)) || die "Adding swap failed (exit $rc). Nothing is left behind: a half-made file is removed."
+            swap_probe "$SSH_HOST" "$path" || true
+            if ((S_SWAP > 0)); then ok "Done: the server now has ${S_SWAP} MB of swap, and it comes back after a reboot."; else warn "The command finished but no swap is active — check: remote-dev swap status"; fi
+            ;;
+        remove)
+            ((prc == 0)) || die "Could not read the server's state: ${S_ERR:-exit $prc}"
+            [[ $S_SUDO != no ]] || die "'$S_USER' has no sudo on the server."
+            ((S_MARKED > 0)) || die "remote-dev-kit did not add any swap on this server (no marked line in /etc/fstab): not touching it."
+            echo
+            printf '%s\n' "About to remove the swap file $path on $SSH_HOST (turn it off, delete it, drop its /etc/fstab line)."
+            warn "Turning swap off needs enough free RAM to take its pages back; do it when the server is quiet."
+            if [[ $DRY_RUN == 1 ]]; then info "Dry run — nothing was changed."; return 0; fi
+            if [[ $S_SUDO == password ]] && ! is_tty; then die "sudo on the server needs your password, so this must run in an interactive terminal."; fi
+            if [[ $yes != 1 ]]; then
+                is_tty || die "Confirmation needed: run this in a terminal, or pass --yes."
+                read -r -p "Proceed? [y/N] " reply || reply=""
+                [[ $reply =~ ^[Yy] ]] || { info "Cancelled."; return 1; }
+            fi
+            ssh -tt "$SSH_HOST" "$(sudo_ssh_cmd "$SWAP_REMOVE_SCRIPT" "$path")" || rc=$?
+            ((rc == 0)) || die "Removing swap failed (exit $rc)."
+            ok "Swap file removed."
+            ;;
+        *) die "usage: remote-dev swap [status|check|add|remove] [--size 4G] [--path /swapfile] [--yes] [--dry-run]" ;;
+    esac
+}
+
+# Extensions are per VS Code profile, so the guard has to be installed in every profile you use.
+cmd_guard() {
+    local sub=${1:-status} t pa exts vsix tmp names=() targets=("")
+    shift || true
+    load_config
+    find_real_code || die "VS Code CLI ('code') not found in PATH."
+    while (($#)); do
+        case $1 in
+            --all) mapfile -t names < <(vscode_profiles) ;;
+            -*)    die "Unknown option: $1" ;;
+            *)     names+=("$1") ;;
+        esac
+        shift
+    done
+    ((${#names[@]})) || { [[ -z $VSCODE_PROFILE ]] || names=("$VSCODE_PROFILE"); }
+    for t in "${names[@]}"; do
+        [[ -n $t ]] || continue
+        if vscode_profile_exists "$t"; then targets+=("$t"); else warn "Skipping '$t': that VS Code profile does not exist."; fi
+    done
+
+    case $sub in
+        status)
+            for t in "${targets[@]}"; do
+                pa=(); [[ -z $t ]] || pa=(--profile "$t")
+                exts=$("$REAL_CODE" --list-extensions "${pa[@]}" 2>/dev/null || true)
+                if grep -qix -- "$RDK_GUARD_ID" <<<"$exts"; then ok "Guard installed in the $(profile_label "$t")"
+                else warn "Guard NOT installed in the $(profile_label "$t") — run: remote-dev guard install"; fi
+            done ;;
+        install)
+            tmp=$(mktemp -d)
+            vsix="$tmp/remote-dev-guard.vsix"
+            build_guard_vsix "$(dirname -- "$SELF")/../vscode-guard" "$vsix" || { rm -rf -- "$tmp"; die "Could not package the guard extension (needs zip or python3)."; }
+            for t in "${targets[@]}"; do
+                pa=(); [[ -z $t ]] || pa=(--profile "$t")
+                run "$REAL_CODE" --install-extension "$vsix" --force "${pa[@]}" >/dev/null && ok "Guard installed in the $(profile_label "$t")"
+            done
+            rm -rf -- "$tmp"
+            info "Restart VS Code completely once so the extension loads." ;;
+        uninstall)
+            for t in "${targets[@]}"; do
+                pa=(); [[ -z $t ]] || pa=(--profile "$t")
+                run "$REAL_CODE" --uninstall-extension "$RDK_GUARD_ID" "${pa[@]}" >/dev/null 2>&1 || true
+                ok "Guard removed from the $(profile_label "$t")"
+            done ;;
+        *) die "usage: remote-dev guard [status|install|uninstall] [--all | PROFILE...]" ;;
+    esac
+}
+
+cmd_uninstall() {
+    local u="$RDK_SHARE/uninstall.sh"
+    [[ -x $u ]] || die "uninstall.sh not found at $u — run it from the project folder instead."
+    exec "$u" "$@"
+}
+
+# ---------------------------------------------------------------- main ----
+main() {
+    local cmd=${1:-help}
+    shift || true
+    case $cmd in
+        help | -h | --help)       usage ;;
+        version | -V | --version) echo "remote-dev-kit $RDK_VERSION" ;;
+        status)                   cmd_status "$@" ;;
+        doctor)                   cmd_doctor "$@" ;;
+        mount)                    cmd_mount "$@" ;;
+        umount | unmount)         cmd_umount "$@" ;;
+        code)                     cmd_code "$@" ;;
+        term | terminal)          cmd_term "$@" ;;
+        shell)                    cmd_shell "$@" ;;
+        run)                      cmd_run "$@" ;;
+        path)                     cmd_path "$@" ;;
+        config)                   cmd_config "$@" ;;
+        nautilus)                 cmd_nautilus "$@" ;;
+        guard)                    cmd_guard "$@" ;;
+        speed)                    cmd_speed "$@" ;;
+        swap)                     cmd_swap "$@" ;;
+        access)                  cmd_access "$@" ;;
+        uninstall)                cmd_uninstall "$@" ;;
+        *)                        fail "Unknown command: $cmd"; usage >&2; exit 2 ;;
+    esac
+}
+
+main "$@"

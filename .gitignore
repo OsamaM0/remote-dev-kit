@@ -1,0 +1,13 @@
+# editor / OS noise
+*~
+*.swp
+.DS_Store
+
+# local runs of the VS Code guard packaging
+*.vsix
+
+# never commit real connection details or keys
+config
+*.pem
+id_*
+.env

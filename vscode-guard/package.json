@@ -1,0 +1,37 @@
+{
+  "name": "remote-dev-guard",
+  "displayName": "Remote Dev Guard",
+  "description": "Reopens folders that live on your remote server through Remote-SSH, so terminals, Git and extensions run on the server instead of your laptop.",
+  "version": "1.0.1",
+  "publisher": "remote-dev-kit",
+  "license": "MIT",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Other"],
+  "extensionKind": ["ui"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": false
+  },
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "Remote Dev Guard",
+      "properties": {
+        "remoteDevGuard.mode": {
+          "type": "string",
+          "enum": ["reopen", "ask", "off"],
+          "default": "reopen",
+          "description": "What to do when a LOCAL window opens a folder from the sshfs mount: 'reopen' switches to Remote-SSH automatically, 'ask' offers it, 'off' does nothing."
+        },
+        "remoteDevGuard.command": {
+          "type": "string",
+          "default": "",
+          "description": "Path of the remote-dev command. Empty = ~/.local/bin/remote-dev."
+        }
+      }
+    }
+  }
+}

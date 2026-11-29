@@ -1,0 +1,20 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell syntax
+        run: |
+          for f in install.sh uninstall.sh bin/remote-dev bin/code-shim lib/common.sh tests/run-tests.sh; do
+            bash -n "$f"
+          done
+      - name: Guard extension logic
+        run: node tests/guard.test.js
+      - name: Offline test-suite
+        run: tests/run-tests.sh

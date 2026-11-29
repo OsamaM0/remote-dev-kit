@@ -1,0 +1,30 @@
+# remote-dev-kit configuration
+# Location: ~/.config/remote-dev-kit/config   (override with REMOTE_DEV_CONFIG=/path/to/file)
+#
+# Plain KEY="value" lines. The file is parsed, never executed.
+# After changing LABEL, re-run ./install.sh to regenerate the launchers.
+
+# SSH alias from ~/.ssh/config (the installer can create it for you).
+SSH_HOST="my-server"
+
+# Folder on the server that is exposed locally through sshfs. Must be absolute, no spaces.
+REMOTE_ROOT="/srv"
+
+# Where it appears on this machine. Must be empty (or already mounted) when mounting.
+LOCAL_MOUNT="~/DEV-SERVER"
+
+# Default project, relative to REMOTE_ROOT. Opened by the application-menu launchers
+# and by `remote-dev code|term|shell` when you are not inside the mount. Empty = REMOTE_ROOT itself.
+PROJECT="apps/myapp"
+
+# Prefix for the launcher names: "<LABEL> Terminal" and "<LABEL> VS Code".
+LABEL="My Server"
+
+# VS Code profile used for remote windows (`code --profile NAME`). It must already exist (VS Code:
+# gear icon -> Profiles). VS Code keeps one extension list per profile, so the installer puts
+# Remote - SSH and the guard into this profile as well as the default one. Empty = VS Code's default.
+VSCODE_PROFILE=""
+
+# Extra sshfs -o options, comma separated (optional). The defaults are
+# reconnect,ServerAliveInterval=15,ServerAliveCountMax=3
+MOUNT_OPTIONS=""
