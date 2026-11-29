@@ -11,14 +11,14 @@ SSH_HOST="my-server"
 REMOTE_ROOT="/srv"
 
 # Where it appears on this machine. Must be empty (or already mounted) when mounting.
-LOCAL_MOUNT="~/DEV-SERVER"
+LOCAL_MOUNT="~/MY-SERVER"
 
 # Default project, relative to REMOTE_ROOT. Opened by the application-menu launchers
 # and by `remote-dev code|term|shell` when you are not inside the mount. Empty = REMOTE_ROOT itself.
 PROJECT="apps/myapp"
 
 # Prefix for the launcher names: "<LABEL> Terminal" and "<LABEL> VS Code".
-LABEL="My Server"
+LABEL="MY-SERVER"
 
 # VS Code profile used for remote windows (`code --profile NAME`). It must already exist (VS Code:
 # gear icon -> Profiles). VS Code keeps one extension list per profile, so the installer puts

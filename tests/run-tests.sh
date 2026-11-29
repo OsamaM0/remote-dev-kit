@@ -131,6 +131,34 @@ rdk "$ROOT/install.sh" --yes --no-mount --no-vscode >"$T/out" 2>&1; rc=$?
 check "re-run with no flags reuses the saved answers" "$([[ $rc -eq 0 ]] && cmp -s "$T/config.before" "$T/home/.config/remote-dev-kit/config"; echo $?)"
 check "extension not installed twice" "$([[ $(grep -c 'ms-vscode-remote.remote-ssh' "$T/exts") == 1 ]]; echo $?)"
 
+echo "Install: a different server starts from generic defaults (nothing carried over from the previous one)"
+new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"
+installed_ok                                   # server 1: dev-server, project apps/..., label "Contabo Odoo"
+rdk "$ROOT/install.sh" --yes --no-mount --no-vscode --host box2 --hostname 203.0.113.9 --user dev >"$T/out" 2>&1; rc=$?
+C2=$T/home/.config/remote-dev-kit/config
+check "second server: exit 0" $rc
+check "…host is the new one"                     "$(has "$C2" 'SSH_HOST="box2"'; echo $?)"
+check "…mount point is named after the alias"    "$(has "$C2" "LOCAL_MOUNT=\"$T/home/BOX2\""; echo $?)"
+check "…label is the alias, not the old label"   "$(has "$C2" 'LABEL="BOX2"'; echo $?)"
+check "…no default project from the old server"  "$(has "$C2" 'PROJECT=""'; echo $?)"
+check "…remote folder is not the old one"        "$(lacks "$C2" 'REMOTE_ROOT="/srv"'; echo $?)"
+check "…tells the user it is switching servers"  "$(has "$T/out" "Switching from 'dev-server' to 'box2'"; echo $?)"
+check "…launchers use the new label"             "$(has "$T/home/.local/share/applications/remote-dev-terminal.desktop" 'BOX2 Terminal'; echo $?)"
+rdk "$ROOT/install.sh" --yes --no-mount --no-vscode --host box2 >"$T/out" 2>&1
+check "…re-running for the same server keeps its answers" "$(has "$C2" 'LABEL="BOX2"' && lacks "$T/out" 'Switching from'; echo $?)"
+
+echo "Installer questions: a wrong key press asks again instead of silently meaning 'no'"
+ask_want() { # ask_want DEFAULT <<< input   → prints YES/NO, messages on stderr
+    ( set +u; source "$ROOT/lib/common.sh"; is_tty() { return 0; }; ASSUME_YES=0
+      want WANT_TEST_FLAG "Create a key?" "$1" && echo YES || echo NO ) 2>&1
+}
+OUT=$(printf 'إ\nx\nyes\n' | ask_want n)
+check "'إ' and 'x' are refused, then 'yes' is accepted" "$([[ $OUT == *YES && $(grep -o 'Please type y or n' <<<"$OUT" | wc -l) -eq 2 ]]; echo $?)"
+OUT=$(printf 'foo\nN\n' | ask_want y);  check "'N' is a no, even when the default is yes" "$([[ $OUT == *NO ]]; echo $?)"
+OUT=$(printf '\n' | ask_want y);         check "Enter takes the default (yes)"            "$([[ $OUT == YES ]]; echo $?)"
+OUT=$(printf '\n' | ask_want n);         check "Enter takes the default (no)"             "$([[ $OUT == NO ]]; echo $?)"
+OUT=$(printf '' | ask_want n);            check "end of input does not loop forever"       "$([[ $OUT == NO ]]; echo $?)"
+
 echo "Install: creates the SSH alias when missing"
 new_sandbox; printf 'Host other\n    HostName 1.2.3.4\n' >"$T/home/.ssh/config"
 rdk "$ROOT/install.sh" --yes --no-mount --no-vscode --host newbox --hostname 203.0.113.9 --user dev --port 2222 --key "$T/home/.ssh/k" --remote-root /srv >"$T/out" 2>&1; rc=$?
@@ -138,6 +166,7 @@ check "exit 0" $rc
 check "block added"          "$(has "$T/home/.ssh/config" 'Host newbox'; echo $?)"
 check "hostname/user/port"   "$([[ -n $(grep -A5 'Host newbox' "$T/home/.ssh/config" | grep -E 'HostName 203.0.113.9') && -n $(grep 'Port 2222' "$T/home/.ssh/config") ]]; echo $?)"
 check "old entry preserved"  "$(has "$T/home/.ssh/config" 'Host other'; echo $?)"
+check "no layout flags: mount and label come from the alias" "$(has "$T/home/.config/remote-dev-kit/config" "LOCAL_MOUNT=\"$T/home/NEWBOX\"" && has "$T/home/.config/remote-dev-kit/config" 'LABEL="NEWBOX"'; echo $?)"
 check "config is private (600)" "$([[ $(stat -c %a "$T/home/.ssh/config") == 600 ]]; echo $?)"
 check "a backup was made"    "$([[ -n $(ls "$T/home/.ssh"/config.bak-* 2>/dev/null) ]]; echo $?)"
 rdk "$ROOT/install.sh" --yes --no-mount --no-vscode --host newbox --hostname 203.0.113.9 --user dev --remote-root /srv >"$T/out" 2>&1

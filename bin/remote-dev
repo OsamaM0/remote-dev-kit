@@ -402,7 +402,7 @@ cmd_doctor() {
         else
             note "SSH connection sharing is off: every ssh, terminal and VS Code step pays a full handshake — seconds on a high-latency link even with fast internet. Fix: remote-dev speed on"
         fi
-        if [[ ${L[3]:-} == yes ]]; then pass "Default folder exists: $R_PATH"; else flag "Default folder missing on server: $R_PATH"; fi
+        if [[ ${L[3]:-} == yes ]]; then pass "Default folder exists: $R_PATH"; else flag "Default folder missing on server: $R_PATH — create it there, or change PROJECT in $RDK_CONFIG (empty = the whole remote folder)"; fi
         if [[ ${L[4]:-} == yes ]]; then pass "curl/wget present (VS Code Server needs one)"; else flag "Neither curl nor wget on the server — VS Code Server cannot install"; fi
         if [[ ${L[5]:-} == no ]]; then
             note "'${L[0]:-?}' cannot write in $REMOTE_ROOT, so creating folders or cloning directly in $LOCAL_MOUNT fails with 'Permission denied'. Fix: remote-dev access grant"

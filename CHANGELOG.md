@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.1 — 2026-11-29
+
+### Fixed
+- Installing for a **different server** no longer offers the previous server's alias, mount point, project and launcher label as defaults. A new server starts from generic defaults (the remote home folder, `~/ALIAS` as mount point, no default project, the alias as launcher label). Saved answers are reused only when the same alias is installed again, and the installer says when it is switching servers.
+- The SSH alias question has no default in interactive mode, so pressing Enter can no longer re-select the previous server.
+- The host list no longer shows an alias twice (the connection-sharing block repeats it).
+- A y/n question now asks again on any other answer (for example a key typed with the wrong keyboard language) instead of treating it as "no".
+- `remote-dev doctor` explains how to fix a missing default folder.
+
 ## 1.1.0 — 2026-11-29 (first public edition)
 
 ### Added

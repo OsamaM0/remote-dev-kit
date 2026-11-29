@@ -29,9 +29,9 @@ Connection
 
 Layout
   --remote-root DIR     remote folder to expose locally       (default: the remote $HOME)
-  --local-mount DIR     local mount point                     (default: ~/DEV-SERVER)
+  --local-mount DIR     local mount point                     (default: ~/ plus the alias in capitals, e.g. ~/MY-SERVER)
   --project PATH        default project, relative to the remote folder (opened by the launchers)
-  --label TEXT          name used in launcher titles          (default: "Remote Dev")
+  --label TEXT          name used in launcher titles          (default: the alias in capitals)
   --mount-options OPTS  extra sshfs -o options
   --vscode-profile NAME VS Code profile to use for remote windows and for the guard (must already exist;
                         default: VS Code's default profile)
@@ -160,10 +160,14 @@ step_ssh() {
     step "2/9  SSH connection"
     if [[ -z "${SSH_HOST+x}" ]]; then
         local hosts
-        hosts=$(ssh_config_hosts | paste -sd' ' - || true)
+        hosts=$(ssh_config_hosts | awk '!seen[$0]++' | paste -sd' ' - || true)
         [[ -z $hosts ]] || info "Hosts already in ~/.ssh/config: $hosts"
+        [[ -z ${DEF_SSH_HOST:-} ]] || info "This machine is currently set up for '$DEF_SSH_HOST'. Type that alias to update it, or a different one to switch to another server."
     fi
-    ask SSH_HOST "SSH host alias" "${DEF_SSH_HOST:-}"
+    # Interactive: no default, so Enter can never silently pick the previous server.
+    local def_host=${DEF_SSH_HOST:-}
+    if [[ $ASSUME_YES != 1 ]] && is_tty; then def_host=""; fi
+    ask SSH_HOST "SSH host alias" "$def_host"
     [[ -n $SSH_HOST ]] || die "No SSH host given (use --host ALIAS)."
     [[ $SSH_HOST =~ ^[A-Za-z0-9._@-]+$ ]] || die "Invalid host alias: $SSH_HOST"
 
@@ -216,10 +220,20 @@ step_ssh() {
 
 step_layout() {
     step "3/9  Layout"
+    # Saved answers belong to the server they were given for. A different server starts from generic
+    # defaults, named after its alias, so nothing from the previous server leaks into it.
+    local up=${SSH_HOST^^}
+    if [[ -n ${DEF_SSH_HOST:-} && $DEF_SSH_HOST != "$SSH_HOST" ]]; then
+        warn "Switching from '$DEF_SSH_HOST' to '$SSH_HOST': the application-menu launchers and the default project now use the new server (remote-dev manages one server at a time). The old SSH alias is untouched."
+        if [[ -n ${DEF_LOCAL_MOUNT:-} ]] && findmnt -rn -M "$DEF_LOCAL_MOUNT" >/dev/null 2>&1; then
+            info "The old mount ${DEF_LOCAL_MOUNT} is still mounted; remove it with: fusermount3 -u ${DEF_LOCAL_MOUNT}"
+        fi
+        unset DEF_REMOTE_ROOT DEF_LOCAL_MOUNT DEF_PROJECT DEF_LABEL DEF_MOUNT_OPTIONS
+    fi
     ask REMOTE_ROOT "Remote folder to expose locally" "${DEF_REMOTE_ROOT:-${REMOTE_HOME:-/home/${SSH_USER:-user}}}"
-    ask LOCAL_MOUNT "Local mount point" "${DEF_LOCAL_MOUNT:-$HOME/DEV-SERVER}"
+    ask LOCAL_MOUNT "Local mount point" "${DEF_LOCAL_MOUNT:-$HOME/$up}"
     ask PROJECT "Default project, relative to the remote folder (empty = the folder itself)" "${DEF_PROJECT:-}"
-    ask LABEL "Name used in launcher titles" "${DEF_LABEL:-Remote Dev}"
+    ask LABEL "Name used in launcher titles" "${DEF_LABEL:-$up}"
     ask MOUNT_OPTIONS "Extra sshfs options (optional)" "${DEF_MOUNT_OPTIONS:-}"
     if [[ -z "${VSCODE_PROFILE+x}" ]]; then
         local profs

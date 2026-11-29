@@ -4,7 +4,7 @@
 # Sourced by install.sh, uninstall.sh and bin/remote-dev. Never executed directly.
 
 RDK_NAME="remote-dev-kit"
-RDK_VERSION="1.1.0"
+RDK_VERSION="1.1.1"
 RDK_MARK="X-Managed-By=remote-dev-kit"   # written into every file we create, so we only ever touch our own files
 RDK_EXT="ms-vscode-remote.remote-ssh"
 
@@ -101,9 +101,15 @@ want() {
     [[ "$ASSUME_YES" == 1 ]] && return 1
     is_tty || return 1
     [[ $def == y ]] && hint="Y/n"
-    read -r -p "$q [$hint] " reply || reply=""
-    reply=${reply:-$def}
-    [[ $reply =~ ^[Yy] ]]
+    while :; do
+        read -r -p "$q [$hint] " reply || { [[ $def == y ]]; return; }   # end of input: take the default
+        reply=${reply:-$def}
+        case ${reply,,} in
+            y | yes) return 0 ;;
+            n | no)  return 1 ;;
+        esac
+        printf 'Please type y or n (check the keyboard language).\n' >&2
+    done
 }
 
 # ---------------------------------------------------------------- config ----

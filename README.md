@@ -330,9 +330,9 @@ The installer is **idempotent** (safe to re-run; it remembers your previous answ
 | `--hostname ADDR` `--user NAME` `--port N` `--key PATH` | Details for creating a **new** alias |
 | `--setup-key` | Create the key if missing and `ssh-copy-id` it (asks for the server password once) |
 | `--remote-root DIR` | Remote folder exposed locally (default: the remote `$HOME`) |
-| `--local-mount DIR` | Local mount point (default `~/DEV-SERVER`; must be empty) |
+| `--local-mount DIR` | Local mount point (default `~/` + the alias in capitals, e.g. `~/MY-SERVER`; must be empty) |
 | `--project PATH` | Default project, relative to the remote folder |
-| `--label TEXT` | Launcher names: "`<TEXT>` Terminal", "`<TEXT>` VS Code" |
+| `--label TEXT` | Launcher names: "`<TEXT>` Terminal", "`<TEXT>` VS Code" (default: the alias in capitals) |
 | `--vscode-profile NAME` | VS Code profile for remote windows and for the extensions (must already exist; default: none) |
 | `--mount-options OPTS` | Extra `sshfs -o` options, comma separated |
 | `--install-deps` | `sudo apt-get install` missing packages |
@@ -476,6 +476,8 @@ Right-click actions follow the **live mount** (host and folder are read from the
 Several servers: one config per server and `REMOTE_DEV_CONFIG=~/.config/remote-dev-kit/other remote-dev code`. The launchers and right-click scripts serve the main config.
 
 ## Tips
+
+* **One server at a time.** The application-menu launchers, the default project and `remote-dev code|term|shell` follow the server in `~/.config/remote-dev-kit/config`. Running `./install.sh` for a different alias switches them to that server, starting from generic defaults (remote home, `~/ALIAS` mount, no default project, the alias as label); the old alias in `~/.ssh/config` stays, and the installer tells you the command to unmount the old folder. Answers saved earlier are only reused when you run the installer again for the *same* alias.
 
 **Make the remote prompt unmistakable** (on the server, `~/.bashrc`):
 ```bash
