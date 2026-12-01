@@ -4,7 +4,7 @@
 # Sourced by install.sh, uninstall.sh and bin/remote-dev. Never executed directly.
 
 RDK_NAME="remote-dev-kit"
-RDK_VERSION="1.1.1"
+RDK_VERSION="1.2.0"
 RDK_MARK="X-Managed-By=remote-dev-kit"   # written into every file we create, so we only ever touch our own files
 RDK_EXT="ms-vscode-remote.remote-ssh"
 
@@ -196,6 +196,58 @@ fuse_umount() {
     fm=$(command -v fusermount3 || command -v fusermount || true)
     [[ -n $fm ]] || die "fusermount not found — install it with: sudo apt install fuse3"
     run "$fm" "-u$lazy" "$LOCAL_MOUNT"
+}
+
+# ------------------------------------------- mount again at every login ----
+# A sshfs mount is gone after a restart. This systemd USER service puts it back at login (and retries
+# until the network and the server answer), so the folder and its Files entry are there again.
+RDK_MOUNT_UNIT="remote-dev-mount.service"
+
+autostart_unit_text() {
+    cat <<EOF
+# $RDK_MARK
+[Unit]
+Description=$RDK_NAME: sshfs mount of $SSH_HOST
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment="REMOTE_DEV_CONFIG=$RDK_CONFIG"
+ExecStart=$RDK_BIN_DIR/remote-dev mount --foreground
+ExecStop=$RDK_BIN_DIR/remote-dev umount
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+EOF
+}
+
+autostart_available() { command -v systemctl >/dev/null 2>&1; }
+autostart_enabled()   { autostart_available && systemctl --user is-enabled "$RDK_MOUNT_UNIT" >/dev/null 2>&1; }
+
+# autostart_on — writes the unit (never over a file that is not ours) and enables + starts it
+autostart_on() {
+    local unit="$RDK_SYSTEMD_DIR/$RDK_MOUNT_UNIT"
+    autostart_available || { warn "systemd is not available, so the folder cannot be mounted automatically at login."; return 1; }
+    if [[ -e $unit ]] && ! is_managed "$unit"; then
+        warn "Kept $unit (not created by $RDK_NAME) — not enabling the login mount."
+        return 1
+    fi
+    autostart_unit_text | write_file "$unit" 644
+    run systemctl --user daemon-reload
+    run systemctl --user enable --now "$RDK_MOUNT_UNIT"
+}
+
+autostart_off() {
+    local unit="$RDK_SYSTEMD_DIR/$RDK_MOUNT_UNIT"
+    autostart_available && run systemctl --user disable --now "$RDK_MOUNT_UNIT" 2>/dev/null || true
+    if [[ -f $unit ]] && is_managed "$unit"; then
+        run rm -f -- "$unit"
+        autostart_available && run systemctl --user daemon-reload 2>/dev/null || true
+    fi
 }
 
 # ------------------------------------------------- local → remote mapping ----

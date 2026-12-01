@@ -31,6 +31,8 @@ used when it is inside the mount, otherwise the default project from the config.
 Mount
   mount [--foreground]             mount the remote folder (repairs a stale mount)
   umount                           unmount it
+  autostart [status|on|off]        mount at every login, so the folder is still there after a restart
+                                   (on by default; a plain sshfs mount is gone after a reboot)
 
 Write access on the server
   access [status|check|grant|revoke] [PATH | -r REMOTE_PATH]
@@ -221,6 +223,30 @@ cmd_mount() {
         run sshfs "${args[@]}"
         ok "Mounted $SSH_HOST:$REMOTE_ROOT → $LOCAL_MOUNT"
     fi
+}
+
+cmd_autostart() {
+    local sub=${1:-status}
+    load_config
+    case $sub in
+        status)
+            if autostart_enabled; then
+                ok "The folder is mounted automatically at every login (systemd user service $RDK_MOUNT_UNIT)"
+                if is_mounted && mount_healthy; then info "It is mounted right now: $MNT_SOURCE → $LOCAL_MOUNT"
+                else info "It is not mounted right now. See: systemctl --user status $RDK_MOUNT_UNIT   |   journalctl --user -u $RDK_MOUNT_UNIT"; fi
+            else
+                info "Not enabled: after a restart $LOCAL_MOUNT stays empty until you run: remote-dev mount"
+                info "Enable it with: remote-dev autostart on"
+                return 1
+            fi ;;
+        on)
+            autostart_on || return 1
+            [[ $DRY_RUN == 1 ]] || ok "From now on $LOCAL_MOUNT is mounted at every login. Undo: remote-dev autostart off" ;;
+        off)
+            autostart_off
+            ok "No longer mounted at login. It stays mounted until you log out or run: remote-dev umount" ;;
+        *) die "Usage: remote-dev autostart [status|on|off]" ;;
+    esac
 }
 
 cmd_umount() {
@@ -428,6 +454,11 @@ cmd_doctor() {
         [[ $have == "$expect" ]] || note "Mounted source '$MNT_SOURCE' differs from the config ('$SSH_HOST:$REMOTE_ROOT'). Right-click actions follow the live mount."
     else
         note "Not mounted ($LOCAL_MOUNT) — right-click actions need it. Run: remote-dev mount"
+    fi
+    if autostart_enabled; then
+        pass "Mounted again at every login (service $RDK_MOUNT_UNIT)"
+    elif autostart_available; then
+        note "The folder is NOT mounted again after a restart (an sshfs mount does not survive one). Fix: remote-dev autostart on"
     fi
     local nf=0
     for t in "Open in VS Code (Remote)" "Open Remote Terminal Here"; do
@@ -807,6 +838,7 @@ main() {
         guard)                    cmd_guard "$@" ;;
         speed)                    cmd_speed "$@" ;;
         swap)                     cmd_swap "$@" ;;
+        autostart)                cmd_autostart "$@" ;;
         access)                  cmd_access "$@" ;;
         uninstall)                cmd_uninstall "$@" ;;
         *)                        fail "Unknown command: $cmd"; usage >&2; exit 2 ;;

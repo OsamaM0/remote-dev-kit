@@ -320,7 +320,7 @@ The installer is **idempotent** (safe to re-run; it remembers your previous answ
 | 6 | Creates the two application-menu launchers and the two Files right-click scripts. |
 | 7 | Installs the VS Code **Remote - SSH** extension into the default profile and your profile (skip with `--no-vscode`). |
 | 8 | Installs the `code` wrapper and the **Remote Dev Guard** extension (default profile and your profile) that keep VS Code terminals on the server (skip with `--no-code-shim` / `--no-guard`). The `.vsix` is built locally from `vscode-guard/` — nothing is downloaded. |
-| 9 | Mounts the folder with sshfs (skip with `--no-mount`; or `--autostart` to mount at every login). Ends with `remote-dev doctor`. |
+| 9 | Mounts the folder with sshfs **and keeps it mounted after every restart** (a systemd user service; asked once, default yes; skip with `--no-autostart`, or skip mounting entirely with `--no-mount`). Ends with `remote-dev doctor`. |
 
 ### Options
 
@@ -340,7 +340,7 @@ The installer is **idempotent** (safe to re-run; it remembers your previous answ
 | `--no-code-shim` / `--no-guard` | Skip the `code` wrapper / the Remote Dev Guard extension |
 | `--add-swap` / `--swap-size SIZE` | If the server is short of memory and has no swap, add a swap file there without asking (default 4G; asks for the server's sudo password; undo with `remote-dev swap remove`). Without `--add-swap` the installer asks, and only when it is needed |
 | `--no-multiplex` | Don't turn on SSH connection sharing for the host (on by default, see [Slow or timing out](#slow-or-timing-out-on-a-fast-internet-connection)) |
-| `--autostart` | systemd **user** service that mounts at login |
+| `--autostart` / `--no-autostart` | Mount at every login through a systemd **user** service. **On by default**, because a plain sshfs mount is gone after a restart and the folder (and its entry in Files) comes back empty. `--no-autostart` mounts once only |
 | `--grant-access` | If the SSH user cannot write in the remote folder, make it theirs on the server (asks for the server's sudo password; undo with `remote-dev access revoke`) |
 | `--migrate` | Move the older hand-made setup scripts (only if you have them: `nautilus-contabo-open`, `contabo-odoo-terminal`…) into a backup folder. Not needed on a fresh machine |
 | `--force` | Replace unmanaged files that have the same name as ours (backed up first) |
@@ -365,9 +365,9 @@ The installer is **idempotent** (safe to re-run; it remembers your previous answ
              --setup-key --remote-root /srv --project apps/myapp
 ```
 
-**Mount at every login** (needs a key without a passphrase, or one loaded in the agent):
+**Mount only now, not at login** (the folder is empty after a restart until `remote-dev mount`). Login mounting is the default and needs a key without a passphrase, or one loaded in the agent:
 ```bash
-./install.sh --host dev-server --remote-root /srv --autostart
+./install.sh --host dev-server --remote-root /srv --no-autostart
 ```
 
 **Already mounted by something else** (fstab, another script):
@@ -438,6 +438,7 @@ remote-dev run   [PATH | -r REMOTE_PATH] -- CMD… run one command on the server
 remote-dev path  [PATH]                          print the remote path a local path maps to
 remote-dev mount [--foreground]                  mount (repairs a stale mount)
 remote-dev umount                                unmount
+remote-dev autostart [status|on|off]             mount at every login (default on); see below
 remote-dev guard [status|install|uninstall] [--all | PROFILE...]
                                                  the VS Code guard, per profile
 remote-dev access [status|check|grant|revoke] [PATH | -r REMOTE_PATH] [--recursive] [--to USER] [--yes] [--dry-run]
@@ -477,6 +478,7 @@ Several servers: one config per server and `REMOTE_DEV_CONFIG=~/.config/remote-d
 
 ## Tips
 
+* **After a restart.** The server folder is mounted again by itself when you log in (service `remote-dev-mount`, started by the installer). Give it a few seconds on a slow link; `remote-dev autostart status` tells you if it is up. Turn it off with `remote-dev autostart off`.
 * **One server at a time.** The application-menu launchers, the default project and `remote-dev code|term|shell` follow the server in `~/.config/remote-dev-kit/config`. Running `./install.sh` for a different alias switches them to that server, starting from generic defaults (remote home, `~/ALIAS` mount, no default project, the alias as label); the old alias in `~/.ssh/config` stays, and the installer tells you the command to unmount the old folder. Answers saved earlier are only reused when you run the installer again for the *same* alias.
 
 **Make the remote prompt unmistakable** (on the server, `~/.bashrc`):
@@ -490,7 +492,7 @@ The kit deliberately does not fake the hostname: the prompt always shows the tru
 "remote.SSH.defaultExtensions": ["ms-python.python", "ms-azuretools.vscode-docker"]
 ```
 
-**Mount at login without systemd:** add `remote-dev mount` to *Startup Applications*.
+**Mount at login without systemd:** add `remote-dev mount` to *Startup Applications* (`remote-dev autostart` needs systemd).
 
 **Keep the connection alive:** the generated SSH block sets `ServerAliveInterval 30`; sshfs uses `reconnect` and keep-alives.
 
@@ -511,6 +513,7 @@ Start with `remote-dev doctor` — it covers most of this table automatically.
 | `code .` still opens locally | `~/.local/bin` must come **before** `/snap/bin` in `PATH` (`type -a code`). `remote-dev doctor` tells you. |
 | `remote-dev: command not found` | `~/.local/bin` is not in `PATH`. Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.profile`, log out and in. |
 | No **Scripts** menu in Files | `nautilus -q`, then open Files again. |
+| **The folder is empty / gone from Files after a restart** | An sshfs mount does not survive a restart. Run `remote-dev autostart on` (the installer does this by default since 1.2.0): a systemd user service mounts the server again at every login and retries every 10 s until the network and the server answer. Check it with `remote-dev autostart status`; logs: `journalctl --user -u remote-dev-mount`. If the key has a passphrase, load it into the agent (`ssh-add`) or the service cannot log in by itself. |
 | "… is not mounted" | `remote-dev mount` |
 | `Transport endpoint is not connected` (stale mount after sleep/network loss) | `remote-dev mount` repairs it; manually: `fusermount3 -uz ~/DEV-SERVER` |
 | "Mount point … is not empty" | Something is inside the unmounted folder; mounting would hide it. Move it away or pick another `--local-mount`. |
@@ -531,7 +534,7 @@ Start with `remote-dev doctor` — it covers most of this table automatically.
 * The guard extension has no network access and no dependencies: it only runs `~/.local/bin/remote-dev path <folder>` and `remote-dev code <folder>`, and only inside local windows whose folder is in the mount. Its full source is [`vscode-guard/extension.js`](vscode-guard/extension.js); it is packaged from that file at install time.
 * The `code` wrapper only acts on plain "open this folder" calls; any other invocation is `exec`'d unchanged into the real `code`.
 * `remote-dev access` never handles passwords: it runs `ssh -tt <host> sudo bash -c …`, so `sudo` prompts you directly. The script that runs as root is fixed text shipped in `lib/common.sh` (sent base64-encoded so no quoting can alter it), it only runs `find` and `chown`, and it refuses system directories.
-* The optional autostart service runs as **your user** (`systemctl --user`), never as root. Only `--install-deps` uses `sudo`, and only for `apt-get install`.
+* The login-mount service runs as **your user** (`systemctl --user`), never as root. Only `--install-deps` uses `sudo`, and only for `apt-get install`.
 
 ## Uninstalling
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0 — 2026-12-01
+
+### Fixed
+- **The mounted folder disappeared after a restart** (and with it its entry in Files). A sshfs mount does not survive a reboot, and the login service was opt-in. The installer now sets it up by default: a systemd user service mounts the server at every login, retries every 10 s until the network and the server answer, and unmounts cleanly at logout. Opt out with `--no-autostart`.
+- The installer waits for the mount to appear and says so if it does not, with the commands to look at the service.
+
+### Added
+- `remote-dev autostart [status|on|off]` to turn the login mount on or off later without re-running the installer. It never overwrites or removes a service file it did not create.
+- `remote-dev doctor` reports whether the folder is mounted again after a restart, and the fix when it is not.
+- 23 more tests (290 in total); the new ones fail on the previous code.
+
 ## 1.1.1 — 2026-11-29
 
 ### Fixed

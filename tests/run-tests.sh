@@ -59,7 +59,12 @@ case "$1" in
 esac'
     s ptyxis 'echo "ptyxis $(printf "%q " "$@")" >>"$STUB_LOG"'
     s zenity 'echo "zenity $(printf "%q " "$@")" >>"$STUB_LOG"'
-    s systemctl 'echo "systemctl $(printf "%q " "$@")" >>"$STUB_LOG"'
+    s systemctl 'echo "systemctl $(printf "%q " "$@")" >>"$STUB_LOG"
+case "$*" in
+  *is-enabled*) [[ -f $STUB_LOG.enabled ]] && { echo enabled; exit 0; }; echo disabled; exit 1;;
+  *"enable --now"*) : >"$STUB_LOG.enabled";;
+  *"disable --now"*) rm -f "$STUB_LOG.enabled";;
+esac'
     s sshfs 'echo "sshfs $(printf "%q " "$@")" >>"$STUB_LOG"
 echo "$1 fuse.sshfs $2" >>"$STUB_MOUNTS"'
     s fusermount3 'echo "fusermount3 $(printf "%q " "$@")" >>"$STUB_LOG"
@@ -73,12 +78,12 @@ exit 1'
 # rdk [VAR=val ...] command args...  — runs with a clean environment inside the sandbox.
 rdk() {
     env -i HOME="$T/home" PATH="$T/stubs:/usr/bin:/bin" TERM=dumb \
-        STUB_LOG="$T/log" STUB_MOUNTS="$T/mounts" STUB_EXTS="$T/exts" STUB_PROBE="$T/probe" STUB_PROFILES="$T/profiles" STUB_ACCESS="$T/access" STUB_SWAP="$T/swap" \
+        STUB_LOG="$T/log" STUB_MOUNTS="$T/mounts" STUB_EXTS="$T/exts" STUB_PROBE="$T/probe" STUB_PROFILES="$T/profiles" STUB_ACCESS="$T/access" STUB_SWAP="$T/swap" RDK_MOUNT_WAIT=0 \
         "$@"
 }
 
 mount_stub() { echo "dev-server:/srv/ fuse.sshfs $T/home/DEV-SERVER" >"$T/mounts"; mkdir -p "$T/home/DEV-SERVER/odoo/custom-addons"; }
-installed_ok() { rdk "$ROOT/install.sh" --yes --host dev-server --remote-root /srv --project odoo/custom-addons --label "Contabo Odoo" "$@" >"$T/install.out" 2>&1; }
+installed_ok() { rdk "$ROOT/install.sh" --yes --host dev-server --remote-root /srv --project odoo/custom-addons --label "Contabo Odoo" --no-autostart "$@" >"$T/install.out" 2>&1; }
 snapshot() { (cd "$T/home" && find . -mindepth 1 | LC_ALL=C sort); }
 cleanup() { [[ -n $T && -d $T ]] && rm -rf "$T"; }
 trap cleanup EXIT
@@ -158,6 +163,53 @@ OUT=$(printf 'foo\nN\n' | ask_want y);  check "'N' is a no, even when the defaul
 OUT=$(printf '\n' | ask_want y);         check "Enter takes the default (yes)"            "$([[ $OUT == YES ]]; echo $?)"
 OUT=$(printf '\n' | ask_want n);         check "Enter takes the default (no)"             "$([[ $OUT == NO ]]; echo $?)"
 OUT=$(printf '' | ask_want n);            check "end of input does not loop forever"       "$([[ $OUT == NO ]]; echo $?)"
+
+echo "Mount comes back after a restart (login service)"
+new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home; RD=$H/.local/bin/remote-dev
+UNIT=$H/.config/systemd/user/remote-dev-mount.service
+rdk "$ROOT/install.sh" --yes --host dev-server --remote-root /srv >"$T/out" 2>&1; rc=$?
+check "default install exits 0" $rc
+check "…writes the login service"                  "$([[ -f $UNIT ]]; echo $?)"
+check "…the service carries our marker"            "$(has "$UNIT" 'X-Managed-By=remote-dev-kit'; echo $?)"
+check "…runs remote-dev mount --foreground"        "$(has "$UNIT" "ExecStart=$H/.local/bin/remote-dev mount --foreground"; echo $?)"
+check "…unmounts cleanly when stopped"             "$(has "$UNIT" "ExecStop=$H/.local/bin/remote-dev umount"; echo $?)"
+check "…retries until the network and server answer" "$(has "$UNIT" 'Restart=on-failure' && has "$UNIT" 'StartLimitIntervalSec=0'; echo $?)"
+check "…enabled and started"                       "$(has "$T/log" 'enable --now remote-dev-mount.service'; echo $?)"
+check "…instead of a mount that dies at restart"   "$(lacks "$T/log" 'sshfs dev-server'; echo $?)"
+check "…warns when the folder is not mounted yet"  "$(has "$T/out" 'not mounted yet'; echo $?)"
+rdk "$RD" doctor >"$T/out" 2>&1
+check "doctor: login mount is reported as fine"    "$(has "$T/out" 'Mounted again at every login'; echo $?)"
+rdk "$RD" autostart status >"$T/out" 2>&1; rc=$?
+check "autostart status: enabled, exit 0"          "$([[ $rc -eq 0 ]] && has "$T/out" 'mounted automatically at every login'; echo $?)"
+rdk "$RD" autostart off >"$T/out" 2>&1; rc=$?
+check "autostart off: disabled and the unit removed" "$([[ $rc -eq 0 && ! -e $UNIT ]] && has "$T/log" 'disable --now remote-dev-mount.service'; echo $?)"
+rdk "$RD" doctor >"$T/out" 2>&1
+check "doctor: says a restart loses the mount, and the fix" "$(has "$T/out" 'NOT mounted again after a restart' && has "$T/out" 'remote-dev autostart on'; echo $?)"
+rdk "$RD" autostart status >"$T/out" 2>&1; rc=$?
+check "autostart status: disabled → exit 1 with the fix" "$([[ $rc -eq 1 ]] && has "$T/out" 'remote-dev autostart on'; echo $?)"
+rdk "$RD" autostart on >"$T/out" 2>&1; rc=$?
+check "autostart on: recreates the service" "$([[ $rc -eq 0 && -f $UNIT ]] && has "$T/out" 'every login'; echo $?)"
+rdk "$RD" autostart bogus >"$T/out" 2>&1; rc=$?
+check "autostart: unknown argument fails" "$([[ $rc -ne 0 ]]; echo $?)"
+printf '[Service]\nExecStart=/bin/true\n' >"$UNIT"; : >"$T/log"; rm -f "$T/log.enabled"
+rdk "$RD" autostart on >"$T/out" 2>&1; rc=$?
+check "a service file that is not ours is never overwritten" "$([[ $rc -ne 0 ]] && has "$UNIT" 'ExecStart=/bin/true' && lacks "$T/log" 'enable --now'; echo $?)"
+rdk "$RD" autostart off >"$T/out" 2>&1
+check "…nor removed by autostart off" "$(has "$UNIT" 'ExecStart=/bin/true'; echo $?)"
+new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home
+rdk "$ROOT/install.sh" --yes --host dev-server --remote-root /srv --no-autostart >"$T/out" 2>&1
+check "--no-autostart: mounts once, no service" "$(has "$T/log" 'sshfs dev-server:/srv' && lacks "$T/log" 'enable --now' && [[ ! -e $H/.config/systemd/user/remote-dev-mount.service ]]; echo $?)"
+check "--no-autostart: tells how to mount after a restart" "$(has "$T/out" 'after a restart run: remote-dev mount'; echo $?)"
+new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home
+rdk "$ROOT/install.sh" --yes --host dev-server --remote-root /srv --no-mount >"$T/out" 2>&1
+check "--no-mount: no service either" "$(lacks "$T/log" 'enable --now' && [[ ! -e $H/.config/systemd/user/remote-dev-mount.service ]]; echo $?)"
+new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home
+rdk "$ROOT/install.sh" --yes --dry-run --host dev-server --remote-root /srv >"$T/out" 2>&1
+check "dry run: nothing written, nothing enabled" "$([[ ! -e $H/.config/systemd/user/remote-dev-mount.service ]] && lacks "$T/log" 'enable --now'; echo $?)"
+new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home
+rdk "$ROOT/install.sh" --yes --host dev-server --remote-root /srv >"$T/out" 2>&1
+rdk "$ROOT/uninstall.sh" --yes >"$T/out" 2>&1
+check "uninstall removes the login service" "$([[ ! -e $H/.config/systemd/user/remote-dev-mount.service ]] && has "$T/log" 'disable --now remote-dev-mount.service'; echo $?)"
 
 echo "Install: creates the SSH alias when missing"
 new_sandbox; printf 'Host other\n    HostName 1.2.3.4\n' >"$T/home/.ssh/config"
@@ -404,7 +456,7 @@ check "--force replaces it (backed up)" "$(has "$H/.local/share/nautilus/scripts
 
 echo "Autostart"
 new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home
-installed_ok --autostart
+rdk "$ROOT/install.sh" --yes --host dev-server --remote-root /srv --project odoo/custom-addons --label "Contabo Odoo" --autostart >"$T/install.out" 2>&1
 check "unit written" "$(has "$H/.config/systemd/user/remote-dev-mount.service" 'mount --foreground'; echo $?)"
 check "systemctl enable --now called" "$(has "$T/log" 'enable --now remote-dev-mount.service'; echo $?)"
 check "no direct mount when autostart is used" "$(lacks "$T/log" 'sshfs '; echo $?)"

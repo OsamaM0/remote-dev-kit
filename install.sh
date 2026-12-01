@@ -9,7 +9,7 @@ SRC_DIR=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source=lib/common.sh
 source "$SRC_DIR/lib/common.sh"
 
-INSTALL_DEPS=0 NO_VSCODE=0 NO_MOUNT=0 AUTOSTART=0 MIGRATE=0 FORCE=0 SETUP_KEY=0 NO_SHIM=0 NO_GUARD=0 GRANT_ACCESS=0 NO_MUX=0 ADD_SWAP=0 SWAP_SIZE=4G
+INSTALL_DEPS=0 NO_VSCODE=0 NO_MOUNT=0 AUTOSTART=0 MIGRATE=0 FORCE=0 SETUP_KEY=0 NO_SHIM=0 NO_GUARD=0 GRANT_ACCESS=0 NO_MUX=0 ADD_SWAP=0 SWAP_SIZE=4G NO_AUTOSTART=0
 # Option variables are deliberately left UNSET until a flag or a prompt sets them (see ask()):
 #   SSH_HOST SSH_HOSTNAME SSH_USER SSH_PORT SSH_KEY REMOTE_ROOT LOCAL_MOUNT PROJECT LABEL MOUNT_OPTIONS
 
@@ -48,7 +48,9 @@ Behaviour
   --no-multiplex        don't turn on SSH connection sharing (ControlMaster) for the host. It is on by
                         default: one handshake, then every command reuses it. See: remote-dev speed
   --no-mount           don't mount now
-  --autostart           mount automatically at login (systemd user service)
+  --autostart           mount at every login (systemd user service). This is the default: without it the folder
+                        is empty after a restart. Manage later with: remote-dev autostart on|off|status
+  --no-autostart        mount once now only (the folder is empty again after a restart until: remote-dev mount)
   --grant-access        if the SSH user cannot write in the remote folder ("Permission denied" when creating
                         folders in the mount), make that folder theirs on the server. Uses sudo THERE, so it
                         asks for the server password in your terminal. Undo: remote-dev access revoke
@@ -89,6 +91,7 @@ while (($#)); do
         --swap-size)     SWAP_SIZE=${2-};  shift 2 ;;
         --no-mount)      NO_MOUNT=1;       shift ;;
         --autostart)     AUTOSTART=1;      shift ;;
+        --no-autostart)  NO_AUTOSTART=1;   shift ;;
         --grant-access)  GRANT_ACCESS=1;   shift ;;
         --migrate)       MIGRATE=1;        shift ;;
         --force)         FORCE=1;          shift ;;
@@ -422,30 +425,24 @@ step_guard() {
 step_mount() {
     step "9/9  Mounting $LOCAL_MOUNT"
     if [[ $NO_MOUNT == 1 ]]; then info "Skipped (--no-mount). Mount later with: remote-dev mount"; return 0; fi
-    if [[ $AUTOSTART == 1 ]]; then
-        local unit="$RDK_SYSTEMD_DIR/remote-dev-mount.service"
-        write_file "$unit" 644 <<EOF
-# $RDK_MARK
-[Unit]
-Description=$RDK_NAME: sshfs mount of $SSH_HOST
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-Environment="REMOTE_DEV_CONFIG=$RDK_CONFIG"
-ExecStart=$RDK_BIN_DIR/remote-dev mount --foreground
-ExecStop=$RDK_BIN_DIR/remote-dev umount
-Restart=on-failure
-RestartSec=15
-
-[Install]
-WantedBy=default.target
-EOF
-        run systemctl --user daemon-reload
-        run systemctl --user enable --now remote-dev-mount.service
-        ok "Mount at every login (systemd user service remote-dev-mount)"
+    # Mounting at every login is the default: a sshfs mount does not survive a restart.
+    local auto=0
+    if [[ $NO_AUTOSTART == 1 ]]; then auto=0
+    elif [[ $AUTOSTART == 1 || $ASSUME_YES == 1 ]] || ! is_tty; then auto=1
+    elif want AUTOSTART "Mount the server folder automatically at every login (so it is still there after a restart)?" y; then auto=1
+    fi
+    if [[ $auto == 1 ]] && ! autostart_on; then auto=0; fi
+    if [[ $auto == 1 ]]; then
+        [[ $DRY_RUN == 1 ]] && return 0
+        local i n=${RDK_MOUNT_WAIT:-20}
+        for ((i = 0; i < n; i++)); do is_mounted && mount_healthy && break; sleep 1; done
+        if is_mounted && mount_healthy; then
+            ok "Mounted $SSH_HOST:$REMOTE_ROOT → $LOCAL_MOUNT, and it comes back at every login (service $RDK_MOUNT_UNIT)"
+        else
+            warn "Login mount is enabled, but $LOCAL_MOUNT is not mounted yet. It keeps retrying every 10 s. See: systemctl --user status $RDK_MOUNT_UNIT   |   journalctl --user -u $RDK_MOUNT_UNIT"
+        fi
     else
+        [[ $NO_AUTOSTART != 1 ]] || info "Not mounted at login (--no-autostart): after a restart run: remote-dev mount"
         run "$RDK_BIN_DIR/remote-dev" mount
     fi
 }
