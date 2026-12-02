@@ -62,7 +62,7 @@ Housekeeping
   uninstall [options]              remove remote-dev-kit (see: remote-dev uninstall --help)
   version | help
 
-Docs: $RDK_SHARE/README.md
+Docs: $RDK_SHARE/README.md   (full guide: $RDK_SHARE/docs/GUIDE.md)
 
 Environment: REMOTE_DEV_CONFIG (config file), REMOTE_DEV_DRY_RUN=1 (print instead of launching),
 REMOTE_DEV_TERMINAL (terminal emulator to use).
@@ -440,7 +440,7 @@ cmd_doctor() {
             [[ $swap =~ ^[0-9]+$ ]] || swap=0
             mem_avail=$((mem_avail / 1024)); mem_total=$((mem_total / 1024)); swap=$((swap / 1024))
             if ((mem_avail < 1500 && swap == 0)); then
-                note "Server memory is tight: ${mem_avail} MB available of ${mem_total} MB and NO swap. Every extra VS Code window adds roughly 400-600 MB; when memory runs out the kernel SIGKILLs a window's extension host, so 'the first window dies when I open a second project'. Use ONE window (File > Add Folder to Workspace), close what you don't need, or add swap: remote-dev swap add. See README: 'The first window dies when I open another one'."
+                note "Server memory is tight: ${mem_avail} MB available of ${mem_total} MB and NO swap. Every extra VS Code window adds roughly 400-600 MB; when memory runs out the kernel SIGKILLs a window's extension host, so 'the first window dies when I open a second project'. Use ONE window (File > Add Folder to Workspace), close what you don't need, or add swap: remote-dev swap add. See docs/GUIDE.md: 'The first window dies when I open another one'."
             else
                 pass "Server memory: ${mem_avail} MB available of ${mem_total} MB (swap ${swap} MB)"
             fi

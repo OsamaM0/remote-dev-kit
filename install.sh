@@ -39,7 +39,7 @@ Layout
 Behaviour
   --install-deps        apt-get install missing packages (openssh-client, sshfs, fuse3, zenity)
   --no-vscode           don't install the VS Code "Remote - SSH" extension
-  --no-code-shim        don't install the `code` wrapper (see README: keeping terminals on the server)
+  --no-code-shim        don't install the `code` wrapper (see docs/GUIDE.md: keeping terminals on the server)
   --no-guard            don't install the Remote Dev Guard VS Code extension
   --add-swap            if the server is short of memory and has no swap, add a swap file there without
                         asking (uses sudo THERE, so it asks for the server password in your terminal).
@@ -292,6 +292,7 @@ step_files() {
         run install -Dm755 "$SRC_DIR/install.sh" "$RDK_SHARE/install.sh"
         run install -Dm755 "$SRC_DIR/uninstall.sh" "$RDK_SHARE/uninstall.sh"
         run install -Dm644 "$SRC_DIR/README.md" "$RDK_SHARE/README.md"
+        run install -Dm644 "$SRC_DIR/docs/GUIDE.md" "$RDK_SHARE/docs/GUIDE.md"
         run install -Dm644 "$SRC_DIR/examples/config.example" "$RDK_SHARE/examples/config.example"
         run install -Dm755 "$SRC_DIR/tests/run-tests.sh" "$RDK_SHARE/tests/run-tests.sh"
         run install -Dm644 "$SRC_DIR/tests/guard.test.js" "$RDK_SHARE/tests/guard.test.js"

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1 — 2026-12-02
+
+### Changed
+- `README.md` is now short: how to install, and every question the installer asks with what to answer. The long guide (how it works, troubleshooting, command reference) moved to `docs/GUIDE.md`.
+
 ## 1.2.0 — 2026-12-01
 
 ### Fixed

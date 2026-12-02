@@ -4,7 +4,7 @@
 # Sourced by install.sh, uninstall.sh and bin/remote-dev. Never executed directly.
 
 RDK_NAME="remote-dev-kit"
-RDK_VERSION="1.2.0"
+RDK_VERSION="1.2.1"
 RDK_MARK="X-Managed-By=remote-dev-kit"   # written into every file we create, so we only ever touch our own files
 RDK_EXT="ms-vscode-remote.remote-ssh"
 
