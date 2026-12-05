@@ -299,10 +299,6 @@ step_files() {
         run install -Dm755 "$SRC_DIR/bin/code-shim" "$RDK_SHARE/bin/code-shim"
         run install -Dm644 "$SRC_DIR/vscode-guard/package.json" "$RDK_SHARE/vscode-guard/package.json"
         run install -Dm644 "$SRC_DIR/vscode-guard/extension.js" "$RDK_SHARE/vscode-guard/extension.js"
-        for f in package.json extension.js lib.js media/devhub.svg; do
-            run install -Dm644 "$SRC_DIR/vscode-devhub/$f" "$RDK_SHARE/vscode-devhub/$f"
-        done
-        run install -Dm755 "$SRC_DIR/bootstrap.sh" "$RDK_SHARE/bootstrap.sh"
     fi
     run mkdir -p -- "$RDK_BIN_DIR"
     if claim "$RDK_BIN_DIR/remote-dev"; then

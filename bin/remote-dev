@@ -44,16 +44,6 @@ VS Code protection
                                    manage the Remote Dev Guard extension in the default profile,
                                    the configured profile, and any profiles you name (--all = every one)
 
-Projects and AI (the server needs coolify-platform with DEV_WORKSTATION=1; bootstrap.sh sets it all up)
-  project list                     the server's projects, by company, with their Coolify apps
-  project new COMPANY/PROJECT [--git URL] [--branch B] [--app [--port 3000]]
-                                   a project folder on the server (cloned or new), its AI setup for Claude Code,
-                                   Codex and Antigravity, optionally a Coolify app; then opens it in VS Code
-  project open COMPANY/PROJECT     open it in VS Code
-  project import                   every Coolify app with a git repository becomes a project folder
-  project doctor                   agents installed and signed in, access to Coolify and the company tools
-  ext [status|install [--wait]]    the DevHub extension (and the agents' extensions) in VS Code on the server
-
 Speed
   speed [status|on|off|reset]      SSH connection sharing: one handshake, then every command reuses it.
                                    Fixes "slow / timed out" on a fast internet link with high latency.
@@ -821,77 +811,6 @@ cmd_guard() {
     esac
 }
 
-# ------------------------------------------------- projects and DevHub ----
-# The server side is `devhub` (installed by coolify-platform with DEV_WORKSTATION=1); these only call it over SSH.
-remote_devhub() { load_config; run ssh "$SSH_HOST" devhub "$@"; }
-
-cmd_project() {
-    local sub=${1:-list} json p
-    shift || true
-    case $sub in
-        list)   remote_devhub list --status ;;
-        import) remote_devhub import ;;
-        new)
-            [[ ${1:-} == */* ]] || die "usage: remote-dev project new COMPANY/PROJECT [--git URL] [--branch B] [--app [--port 3000]]"
-            load_config
-            json=$(ssh "$SSH_HOST" devhub new "$@" --json) || die "devhub new failed: $json"
-            p=$(sed -n 's/^  "path": "\(.*\)",$/\1/p' <<<"$json" | head -n1)
-            [[ -n $p ]] || die "devhub new: $json"
-            ok "Project ready on the server: $p"
-            open_code "$SSH_HOST" "$p" ;;
-        open)
-            [[ ${1:-} == */* ]] || die "usage: remote-dev project open COMPANY/PROJECT"
-            load_config
-            p=$(ssh "$SSH_HOST" devhub list --json | sed -n "s|^    \"path\": \"\(.*/$1\)\",$|\1|p" | head -n1)
-            [[ -n $p ]] || die "No project $1 on the server (remote-dev project list)."
-            open_code "$SSH_HOST" "$p" ;;
-        doctor) remote_devhub doctor ;;
-        *) die "usage: remote-dev project [list|new COMPANY/PROJECT ...|open COMPANY/PROJECT|import|doctor]" ;;
-    esac
-}
-
-# VS Code keeps the server's extensions in ~/.vscode-server/extensions (shared by every VS Code version), and
-# installs them with the server's own CLI, which exists once VS Code has connected to the server one time.
-VSCODE_SERVER_CLIS='for b in ~/.vscode-server/cli/servers/*/server/bin/code-server ~/.vscode-server/bin/*/bin/code-server; do [ -x "$b" ] && echo "$b"; done'
-# Installed on the server next to DevHub: the agents' own VS Code extensions (from the Marketplace).
-RDK_REMOTE_EXTS=(anthropic.claude-code openai.chatgpt)
-
-remote_vscode_cli() { ssh "$SSH_HOST" "$VSCODE_SERVER_CLIS" 2>/dev/null | tail -n1; }
-
-cmd_ext() {
-    local sub=${1:-status} cli tmp wait=0 e i
-    shift || true
-    [[ ${1:-} == --wait ]] && wait=1
-    load_config
-    case $sub in
-        status)
-            cli=$(remote_vscode_cli)
-            [[ -n $cli ]] || { warn "VS Code has not connected to '$SSH_HOST' yet: run remote-dev code once."; return 1; }
-            ssh "$SSH_HOST" "$cli --list-extensions --show-versions" | grep -E "^(remote-dev-kit\.devhub|$(IFS='|'; echo "${RDK_REMOTE_EXTS[*]}"))@" ||
-                warn "DevHub is not installed on the server: remote-dev ext install" ;;
-        install)
-            cli=$(remote_vscode_cli)
-            if [[ -z $cli && $wait == 1 ]]; then
-                info "Waiting for VS Code to connect to '$SSH_HOST' (it installs its server there the first time)…"
-                for ((i = 0; i < 90; i++)); do sleep 4; cli=$(remote_vscode_cli); [[ -n $cli ]] && break; done
-            fi
-            [[ -n $cli ]] || die "VS Code has not connected to '$SSH_HOST' yet. Run 'remote-dev code' once, then: remote-dev ext install"
-            tmp=$(mktemp -d)
-            build_vsix "$(dirname -- "$SELF")/../vscode-devhub" "$tmp/devhub.vsix" || { rm -rf -- "$tmp"; die "Could not package DevHub (needs zip or python3)."; }
-            run ssh "$SSH_HOST" 'mkdir -p ~/.cache/remote-dev-kit'
-            run scp -q "$tmp/devhub.vsix" "$SSH_HOST:.cache/remote-dev-kit/devhub.vsix"
-            rm -rf -- "$tmp"
-            run ssh "$SSH_HOST" "$cli --install-extension ~/.cache/remote-dev-kit/devhub.vsix --force" >/dev/null &&
-                ok "DevHub installed on the server"
-            for e in "${RDK_REMOTE_EXTS[@]}"; do
-                if run ssh "$SSH_HOST" "$cli --install-extension $e" >/dev/null 2>&1; then ok "$e installed on the server"
-                else warn "$e could not be installed on the server (install it from the Extensions view: 'Install in SSH')"; fi
-            done
-            info "Reload the VS Code window (Ctrl+Shift+P → Developer: Reload Window) to start DevHub." ;;
-        *) die "usage: remote-dev ext [status|install [--wait]]" ;;
-    esac
-}
-
 cmd_uninstall() {
     local u="$RDK_SHARE/uninstall.sh"
     [[ -x $u ]] || die "uninstall.sh not found at $u — run it from the project folder instead."
@@ -917,8 +836,6 @@ main() {
         config)                   cmd_config "$@" ;;
         nautilus)                 cmd_nautilus "$@" ;;
         guard)                    cmd_guard "$@" ;;
-        project | projects)       cmd_project "$@" ;;
-        ext | extension)          cmd_ext "$@" ;;
         speed)                    cmd_speed "$@" ;;
         swap)                     cmd_swap "$@" ;;
         autostart)                cmd_autostart "$@" ;;
