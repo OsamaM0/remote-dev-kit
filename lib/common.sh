@@ -4,7 +4,7 @@
 # Sourced by install.sh, uninstall.sh and bin/remote-dev. Never executed directly.
 
 RDK_NAME="remote-dev-kit"
-RDK_VERSION="1.2.1"
+RDK_VERSION="1.3.0"
 RDK_MARK="X-Managed-By=remote-dev-kit"   # written into every file we create, so we only ever touch our own files
 RDK_EXT="ms-vscode-remote.remote-ssh"
 
@@ -638,31 +638,40 @@ profile_label() { if [[ -n $1 ]]; then printf "profile '%s'" "$1"; else printf '
 # vscode_profile_exists NAME — needs REAL_CODE. `code --profile` refuses profiles that do not exist.
 vscode_profile_exists() { "$REAL_CODE" --list-extensions --profile "$1" >/dev/null 2>&1; }
 
-# build_guard_vsix SRC_DIR OUT.vsix — packages the guard extension. A .vsix is just a zip,
-# so no Node tooling is needed (uses `zip`, or python3 as a fallback).
-build_guard_vsix() {
-    local src=$1 out=$2 tmp version
-    version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$src/package.json" | head -n1)
-    [[ -n $version ]] || return 1
+# json_field KEY FILE — a top-level string of a package.json (first one; enough for our own manifests).
+json_field() { sed -n "s/^  \"$1\": *\"\([^\"]*\)\".*/\1/p" "$2" | head -n1; }
+
+# build_vsix SRC_DIR OUT.vsix — packages one of the kit's VS Code extensions (every file of SRC_DIR). A .vsix is
+# just a zip with a manifest, so no Node tooling is needed (uses `zip`, or python3 as a fallback).
+build_vsix() {
+    local src=$1 out=$2 tmp name version publisher display desc engine kind
+    name=$(json_field name "$src/package.json")
+    version=$(json_field version "$src/package.json")
+    publisher=$(json_field publisher "$src/package.json")
+    display=$(json_field displayName "$src/package.json")
+    desc=$(json_field description "$src/package.json" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+    engine=$(sed -n 's/.*"vscode": *"\([^"]*\)".*/\1/p' "$src/package.json" | head -n1)
+    kind=$(sed -n 's/.*"extensionKind": *\[ *"\([a-z]*\)".*/\1/p' "$src/package.json" | head -n1)
+    [[ -n $name && -n $version && -n $publisher ]] || return 1
     tmp=$(mktemp -d)
     mkdir -p "$tmp/extension"
-    cp -- "$src/package.json" "$src/extension.js" "$tmp/extension/"
+    cp -r -- "$src"/. "$tmp/extension/"
     cat >"$tmp/[Content_Types].xml" <<'XML'
 <?xml version="1.0" encoding="utf-8"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension=".json" ContentType="application/json"/><Default Extension=".vsixmanifest" ContentType="text/xml"/><Default Extension=".js" ContentType="application/javascript"/></Types>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension=".json" ContentType="application/json"/><Default Extension=".vsixmanifest" ContentType="text/xml"/><Default Extension=".js" ContentType="application/javascript"/><Default Extension=".svg" ContentType="image/svg+xml"/><Default Extension=".md" ContentType="text/markdown"/></Types>
 XML
     cat >"$tmp/extension.vsixmanifest" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Language="en-US" Id="remote-dev-guard" Version="$version" Publisher="remote-dev-kit"/>
-    <DisplayName>Remote Dev Guard</DisplayName>
-    <Description xml:space="preserve">Reopens folders that live on your remote server through Remote-SSH.</Description>
+    <Identity Language="en-US" Id="$name" Version="$version" Publisher="$publisher"/>
+    <DisplayName>${display:-$name}</DisplayName>
+    <Description xml:space="preserve">$desc</Description>
     <Categories>Other</Categories>
     <GalleryFlags>Public</GalleryFlags>
     <Properties>
-      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="^1.80.0"/>
-      <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="ui"/>
+      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="${engine:-^1.80.0}"/>
+      <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="${kind:-workspace}"/>
     </Properties>
   </Metadata>
   <Installation><InstallationTarget Id="Microsoft.VisualStudio.Code"/></Installation>
@@ -689,3 +698,6 @@ PY
     fi
     rm -rf -- "$tmp"
 }
+
+# build_guard_vsix SRC_DIR OUT.vsix — the guard (kept for older callers).
+build_guard_vsix() { build_vsix "$@"; }

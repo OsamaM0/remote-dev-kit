@@ -448,6 +448,9 @@ remote-dev access [status|check|grant|revoke] [PATH | -r REMOTE_PATH] [--recursi
 remote-dev speed [status|on|off|reset]           SSH connection sharing: one handshake, then every command reuses it
 remote-dev swap [status|add|remove] [--size 4G] [--path /swapfile] [--yes] [--dry-run]
                                                  swap file on the server, so a full server slows down instead of killing a window
+remote-dev project list | new COMPANY/PROJECT [--git URL] [--branch B] [--app [--port N]] | open COMPANY/PROJECT | import | doctor
+                                                 the server's projects (needs devhub there: coolify-platform DEV_WORKSTATION=1)
+remote-dev ext [status|install [--wait]]         DevHub and the agents' extensions in VS Code on the server
 remote-dev status | doctor | config | version | help
 remote-dev uninstall [--unmount] [--purge] [--dry-run] [-y]
 ```
@@ -526,6 +529,34 @@ Start with `remote-dev doctor` — it covers most of this table automatically.
 | Terminal window flashes and closes | Should not happen: SSH/`cd` failures keep the window open with the error. If your emulator isn't detected, set `REMOTE_DEV_TERMINAL=<command>`. |
 | Right-click does nothing | Run the script by hand to see the error: `NAUTILUS_SCRIPT_SELECTED_FILE_PATHS=$HOME/DEV-SERVER/apps remote-dev nautilus term` |
 | Files is slow in a big folder | That's sshfs. Browse with the mount, work in VS Code Remote. |
+
+## DevHub and the AI agents
+
+`./bootstrap.sh` sets this up from an empty server; on a server that already runs coolify-platform, run its
+`install.sh` again with `DEV_WORKSTATION=1`, point this kit at `/srv/work` as the `dev` user, then
+`remote-dev ext install`.
+
+* **Where things are.** Projects: `/srv/work/<company>/<project>` on the server (`WORK_ROOT`), one git repository
+  each; task worktrees: `/srv/work/.worktrees/`. The `dev` user owns them; it has no root rights. The DevHub
+  extension runs on the server (a *workspace* extension), next to the files and the agents.
+* **The project's `.devhub/` folder** is the source of its AI setup, and you can commit it so your team shares it:
+  `rules.md` (rules for every agent), `mcp.json` (extra MCP servers), `agents/*.md` (roles and their prompts),
+  `pipeline.json` (which agent plays which role; `default`, `quick`, `careful` to start with). The files written
+  from it (`AGENTS.md`, `CLAUDE.md`, `.mcp.json`, `.codex/config.toml`, `.agents/mcp_config.json`,
+  `.claude/agents/`) stay out of git; a file you changed by hand is never overwritten.
+* **A task run.** Run → a branch `devhub/tN-…` and a worktree → each step's prompt is written to
+  `.devhub/runs/TN/` → the step's agent runs in a VS Code terminal → when it exits, its code changes are
+  committed on the branch and the next step starts → *review*. The reviewer ends its notes with
+  `VERDICT: approve` or `VERDICT: changes`, shown on the task. **Merge** merges the branch with `--no-ff` and
+  removes the worktree. A step that fails stops the run (*failed*): look at its terminal, then *Run* again or
+  *Discard*. Tasks keep running if you close the window; DevHub picks them up when the project opens again.
+* **auto or interactive** (`devhub.autonomy`). *auto*: `claude -p … --permission-mode bypassPermissions`,
+  `codex exec --full-auto …`, `agy -p … --dangerously-skip-permissions`: the agents act without asking, as the
+  `dev` user, in the task's worktree. *interactive*: each agent opens its own screen with the step's prompt;
+  you approve what it does and quit it to move on.
+* **Agents splitting work.** Every agent has the project's `devhub` MCP server: `task_add` (with a parent),
+  `task_list`, `task_update`, and the app's `app_status`, `app_logs`, `app_deploy`. A planner that finds a task
+  too big adds subtasks; they appear on the board.
 
 ## Security notes
 

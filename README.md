@@ -8,7 +8,49 @@ Work on a remote server from your Ubuntu desktop with only VS Code.
 
 Nothing is installed on the server except the VS Code Server that VS Code uploads by itself.
 
-## Install
+## From an empty server, in one run
+
+`bootstrap.sh` asks for the server's address, its user and password, and your e-mail, then sets up both sides:
+
+```bash
+git clone https://github.com/OsamaM0/remote-dev-kit.git
+git clone https://github.com/OsamaM0/coolify-platform.git     # next to it
+cd remote-dev-kit
+./bootstrap.sh
+```
+
+1. **Your SSH key on the server.** The password is asked once, hidden, used to copy your key, and never stored.
+   The server then turns password logins off.
+2. **The server** ([coolify-platform](https://github.com/OsamaM0/coolify-platform)): hardened Coolify, a `dev`
+   user without root rights, your projects in `/srv/work/<company>/<project>`, `devhub`, the AI agents' CLIs
+   (Claude Code, Codex, Antigravity), and Windmill for scripts (`--no-windmill` to skip it).
+3. **This machine:** everything below. The projects folder shows up in Files, and VS Code opens on the server.
+4. **DevHub in VS Code** (on the server): your projects by company, each project's AI setup, and a task board
+   that runs the agents.
+
+Then sign the agents in once, in a VS Code terminal: `claude`, `codex login`, `agy`. `./bootstrap.sh --help`
+lists the options, so nothing is asked: `--host`, `--user`, `--email`, `--domain`, `--agents`, `--plane`.
+
+### DevHub, the VS Code side bar
+
+- **Projects:** every project on the server, by company, with its Coolify app (running, stopped). Click to open.
+  **New project** clones a repository (or starts one), writes its AI setup and, if you want, creates the
+  Coolify app that deploys it. **Bring in Coolify's apps** gives every app that has a repository a project
+  folder linked to it.
+- **AI setup (harness):** when a project opens, DevHub writes what each agent reads from the project's
+  `.devhub/` folder: `AGENTS.md` (Codex, Antigravity), `CLAUDE.md` and subagents (Claude Code), and the same MCP
+  servers for all three (the project's tasks and app, the company's Windmill scripts). Edit `.devhub/rules.md`
+  to give every agent your rules.
+- **Tasks (orchestrator):** add a task, press Run. It gets its own git worktree and goes step by step: a planner
+  (Claude Code) writes the plan, an implementer (Codex) changes the code and runs the tests, a reviewer (Claude
+  Code) checks it. Each step runs in a terminal you can watch. Then **Show diff**, **Merge** or **Discard**.
+  *Run with…* picks other agents or pipelines; `devhub.maxParallel` (default 2) limits how many run at once, so a
+  small server is not overloaded. Nothing runs in the background when no task runs.
+- **Status bar:** the project's app; click it to deploy, read its logs, or open it.
+
+From a terminal: `remote-dev project list | new COMPANY/PROJECT [--git URL] [--app] | open | import | doctor`.
+
+## Install (an existing server)
 
 You need Ubuntu (GNOME), VS Code, and SSH access to the server: its IP, a user, and a password or key.
 
