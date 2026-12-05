@@ -1,12 +1,20 @@
-# remote-dev-kit
+<h1 align="center">
+  <img src="docs/images/remote-dev-kit-logo.png" alt="remote-dev-kit" width="420">
+</h1>
 
-Work on a remote server from your Ubuntu desktop with only VS Code.
+<p align="center">Browse your server in Ubuntu Files and open your project in VS Code over SSH.</p>
 
-- The server's folders show up in Files (and come back after a restart).
-- Right-click a folder → **Open in VS Code (Remote)** opens it on the server.
-- The VS Code terminal runs on the server, not on your laptop.
+<p align="center"><a href="#install">Install</a> · <a href="docs/GUIDE.md">Full guide</a></p>
 
-Nothing is installed on the server except the VS Code Server that VS Code uploads by itself.
+![Illustrated Ubuntu Files workflow with mounted servers, a Scripts menu, an open VS Code Remote workspace, and a remote terminal](docs/images/remote-dev-kit-overview.webp)
+
+*Example desktop setup. The installer adds **Open in VS Code (Remote)** and **Open Remote Terminal Here** to the Scripts menu. The Claude Code actions and additional mounts shown are example customizations.*
+
+- Browse the server's folders in Files. Enable login mounting to restore the mount after a restart.
+- Right-click a folder → **Scripts** → **Open in VS Code (Remote)** to open that folder on the server.
+- Run project commands on the server from the integrated terminal in a VS Code window marked `SSH: <host>`.
+
+VS Code installs its server component on the first Remote-SSH connection.
 
 ## Install
 
@@ -92,5 +100,12 @@ Inside any mounted folder (`cd ~/SERVER-B/myapp`), `remote-dev` and `code .` aut
 remote-dev code     # open the project in VS Code, on the server
 remote-dev help     # every command
 ```
+
+<details>
+<summary>Compare manual SSH with the Ubuntu Files workflow</summary>
+
+![Side-by-side illustration of manual SSH setup and the Ubuntu Files right-click workflow](docs/images/manual-and-ubuntu-files-workflows.webp)
+
+</details>
 
 More: [full guide](docs/GUIDE.md) · uninstall with `./uninstall.sh`
