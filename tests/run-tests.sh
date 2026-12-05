@@ -95,7 +95,7 @@ SSH_CFG_EXISTING='Host dev-server
 
 # ================================================================== tests ==
 echo "Syntax"
-for f in install.sh uninstall.sh bin/remote-dev bin/code-shim lib/common.sh tests/run-tests.sh; do
+for f in install.sh uninstall.sh bootstrap.sh bin/remote-dev bin/code-shim lib/common.sh tests/run-tests.sh; do
     bash -n "$ROOT/$f"; check "bash -n $f" $?
 done
 
@@ -363,6 +363,11 @@ rdk "$RD" bogus >"$T/out" 2>&1; check "unknown command exits 2" "$([[ $? -eq 2 ]
 check "REMOTE_DEV_DRY_RUN prints instead of launching" "$(: >"$T/log"; rdk REMOTE_DEV_DRY_RUN=1 "$RD" term >"$T/out" 2>&1; has "$T/out" '[dry-run]' && lacks "$T/log" ptyxis; echo $?)"
 check "REMOTE_DEV_TERMINAL overrides the terminal" "$(printf '#!/bin/sh\necho "xterm $*" >>"$STUB_LOG"\n' >"$T/stubs/xterm"; chmod +x "$T/stubs/xterm"; : >"$T/log"; rdk REMOTE_DEV_TERMINAL=xterm "$RD" term >"$T/out" 2>&1; has "$T/log" 'xterm -e bash -c'; echo $?)"
 check "version" "$([[ $(rdk "$RD" version) == remote-dev-kit* ]]; echo $?)"
+: >"$T/log"
+rdk "$RD" project list >"$T/out" 2>&1
+check "project list asks devhub on the server" "$(has "$T/log" "$(qs dev-server devhub list --status)"; echo $?)"
+rdk "$RD" project new noslash >"$T/out" 2>&1; check "project new needs COMPANY/PROJECT" "$([[ $? -ne 0 ]] && has "$T/out" COMPANY/PROJECT; echo $?)"
+rdk "$RD" ext install >"$T/out" 2>&1; check "ext install explains that VS Code must connect first" "$([[ $? -ne 0 ]] && has "$T/out" 'remote-dev code'; echo $?)"
 
 echo "code wrapper (a folder from the mount must never open as a LOCAL window)"
 echo ms-vscode-remote.remote-ssh >"$T/exts"
@@ -748,6 +753,32 @@ else
     echo "  - skipped: no 'code' on this machine"
 fi
 rm -rf "$V"
+
+echo "DevHub extension: packaging"
+V=$(mktemp -d)
+( source "$ROOT/lib/common.sh"; build_vsix "$ROOT/vscode-devhub" "$V/d.vsix" ) >/dev/null 2>&1; rc=$?
+check "vsix is built" $rc
+LISTING=$(unzip -Z1 "$V/d.vsix" 2>/dev/null)
+for f in extension/package.json extension/extension.js extension/lib.js extension/media/devhub.svg; do
+    check "vsix contains $f" "$(grep -qxF -- "$f" <<<"$LISTING"; echo $?)"
+done
+check "manifest: a workspace extension (runs on the server)" "$(unzip -p "$V/d.vsix" extension.vsixmanifest | grep -q 'ExtensionKind" Value="workspace"'; echo $?)"
+check "manifest: id remote-dev-kit.devhub" "$(unzip -p "$V/d.vsix" extension.vsixmanifest | grep -q 'Id="devhub" Version="[0-9.]*" Publisher="remote-dev-kit"'; echo $?)"
+rm -rf "$V"
+
+echo "DevHub extension: logic, and a whole task with the real devhub (mocked VS Code API)"
+if command -v node >/dev/null 2>&1; then
+    node "$ROOT/tests/devhub.test.js" | sed '/^$/d'; check "devhub.test.js (node)" "${PIPESTATUS[0]}"
+else
+    echo "  - skipped: node not available"
+fi
+
+echo "bootstrap.sh"
+"$ROOT/bootstrap.sh" --help >/dev/null 2>&1; check "--help" $?
+"$ROOT/bootstrap.sh" --yes --host 203.0.113.10 --email nope >"$T/out" 2>&1
+check "refuses a bad e-mail before touching anything" "$([[ $? -ne 0 ]] && has "$T/out" 'Not an e-mail'; echo $?)"
+"$ROOT/bootstrap.sh" --yes --host 203.0.113.10 --email a@b.io --user dev --dev-user dev >"$T/out" 2>&1
+check "the dev user must differ from the login user" "$([[ $? -ne 0 ]] && has "$T/out" 'must differ'; echo $?)"
 
 echo "Guard extension: logic (mocked VS Code API)"
 if command -v node >/dev/null 2>&1; then
