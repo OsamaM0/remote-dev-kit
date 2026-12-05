@@ -1,21 +1,5 @@
 # Changelog
 
-## 1.3.0 — 2026-12-05
-
-### Added
-- **`bootstrap.sh`**: from an empty server to a working setup in one run. It asks for the server's address, user,
-  password (hidden, used once to copy your SSH key, never stored) and your e-mail; installs coolify-platform on
-  the server with its dev workstation (a `dev` user without root rights, projects in `/srv/work`, devhub, the
-  Claude Code, Codex and Antigravity CLIs, Windmill); then sets up this machine and DevHub in VS Code.
-- **DevHub**, a VS Code extension that runs on the server: projects by company with their Coolify apps; each
-  project's AI setup written when it opens; a task board that runs the agents step by step (planner,
-  implementer, reviewer, any agent per step) in git worktrees, with diff, merge and discard; deploy and logs.
-- `remote-dev project list|new|open|import|doctor` and `remote-dev ext status|install`.
-- 15 more tests (304 in total), including a whole task driven by the extension against the real devhub.
-
-### Changed
-- The vsix packaging builds any of the kit's extensions (`build_vsix`).
-
 ## 1.2.1 — 2026-12-02
 
 ### Changed
