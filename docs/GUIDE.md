@@ -287,7 +287,7 @@ You need three things from your provider: the server's **IP address**, a **user 
 4. **"Permission denied" when you create folders in `~/DEV-SERVER`?** `remote-dev access grant`; see [Write access](#write-access-permission-denied-in-dev-server).
 5. `remote-dev doctor` should end with no ✖. Then `remote-dev code`: the window must say **`SSH: my-server`** in the bottom-left corner.
 
-Changed server later (new IP, new machine)? Run `./install.sh` again with the new `--host`/`--hostname`; it is safe to re-run, and `./uninstall.sh` removes everything it added.
+Add another server any time? Run `./install.sh` again with a new `--host`/`--hostname` — it adds the new server alongside existing ones (each gets its own mount folder, launchers, and login service). `./uninstall.sh` removes everything it added, or `remote-dev forget NAME` removes just one server.
 
 The wizard asks for the SSH host, the remote folder, the local mount point, the default project, the launcher label and your VS Code profile; shows its defaults in brackets; and finishes with `remote-dev doctor`.
 
@@ -317,7 +317,7 @@ The installer is **idempotent** (safe to re-run; it remembers your previous answ
 | 1 | Checks `ssh`, `sshfs`, `fusermount`, `zenity`, `code`. Offers `sudo apt-get install` for missing packages (`--install-deps`). |
 | 2 | Uses your existing `~/.ssh/config` alias, or **creates one** (with a timestamped backup of `~/.ssh/config`). Optionally creates an SSH key and copies it to the server (`--setup-key`). Verifies key-based login. Turns on **SSH connection sharing** for the alias (a marked block; skip with `--no-multiplex`). |
 | 3 | Asks for the remote folder, local mount point, default project, launcher label and VS Code profile. Checks the remote folder and the profile exist. |
-| 4 | Writes `~/.config/remote-dev-kit/config` (mode 600). |
+| 4 | Writes `~/.config/remote-dev-kit/servers/<alias>.conf` (mode 600), upgrading any v1.2 single-server config automatically. |
 | 5 | Installs the `remote-dev` command and a copy of the project to `~/.local/share/remote-dev-kit/`, links the command into `~/.local/bin/`, and (with `--migrate`) retires the earlier manual scripts into a backup folder. |
 | 6 | Creates the two application-menu launchers and the two Files right-click scripts. |
 | 7 | Installs the VS Code **Remote - SSH** extension into the default profile and your profile (skip with `--no-vscode`). |
@@ -336,6 +336,7 @@ The installer is **idempotent** (safe to re-run; it remembers your previous answ
 | `--project PATH` | Default project, relative to the remote folder |
 | `--label TEXT` | Launcher names: "`<TEXT>` Terminal", "`<TEXT>` VS Code" (default: the alias in capitals) |
 | `--vscode-profile NAME` | VS Code profile for remote windows and for the extensions (must already exist; default: none) |
+| `--default` | Make this server the default (used outside any server folder when `--server` is omitted) |
 | `--mount-options OPTS` | Extra `sshfs -o` options, comma separated |
 | `--install-deps` | `sudo apt-get install` missing packages |
 | `--no-vscode` / `--no-mount` | Skip the Remote - SSH extension / the mount |
@@ -384,11 +385,11 @@ The installer is **idempotent** (safe to re-run; it remembers your previous answ
 | The command | `~/.local/bin/remote-dev` → `~/.local/share/remote-dev-kit/bin/remote-dev` |
 | The `code` wrapper | `~/.local/bin/code` → `~/.local/share/remote-dev-kit/bin/code-shim` (the real VS Code stays at `/snap/bin/code` or wherever it was) |
 | Installed copy of the project (README, installer, tests, guard source) | `~/.local/share/remote-dev-kit/` |
-| Configuration | `~/.config/remote-dev-kit/config` |
-| Application-menu launchers | `~/.local/share/applications/remote-dev-terminal.desktop`, `remote-dev-code.desktop` |
+| Configuration | `~/.config/remote-dev-kit/servers/<alias>.conf` and `default` |
+| Application-menu launchers | `~/.local/share/applications/remote-dev-<alias>-terminal.desktop`, `remote-dev-<alias>-code.desktop` |
 | Files right-click scripts | `~/.local/share/nautilus/scripts/Open in VS Code (Remote)`, `Open Remote Terminal Here` |
-| VS Code extension | `remote-dev-kit.remote-dev-guard` in `~/.vscode/extensions/` (enabled in the default profile and the configured one) |
-| Login-mount service (optional) | `~/.config/systemd/user/remote-dev-mount.service` |
+| VS Code extension | `remote-dev-kit.remote-dev-guard` in `~/.vscode/extensions/` (enabled in the default profile and the configured ones) |
+| Login-mount service (optional) | `~/.config/systemd/user/remote-dev-mount-<alias>.service` |
 | SSH alias (only if the installer created it) and the connection-sharing block | `~/.ssh/config`, between `# >>> remote-dev-kit … <<<` markers; backups: `~/.ssh/config.bak-remote-dev-kit-*`. Shared-connection sockets: `~/.ssh/cm/` |
 | Backups of the earlier manual setup | `~/.local/share/remote-dev-kit/backup-*` |
 | Previous owners saved by `remote-dev access grant` | **on the server**: `~/.remote-dev-kit/access/access-*.tsv` |
@@ -433,13 +434,19 @@ remote-dev guard status
 ## Command reference
 
 ```
+remote-dev [--server NAME] <command> [arguments]
+
+remote-dev servers                               list configured servers, mounts, login services, default
+remote-dev default [NAME]                        show or set the default server
+remote-dev forget NAME [--yes] [--dry-run]       remove one server from this machine (keeps SSH alias)
+
 remote-dev code  [PATH | -r REMOTE_PATH]         VS Code (Remote - SSH) on the folder
 remote-dev term  [PATH | -r REMOTE_PATH]         new terminal window on the server
 remote-dev shell [PATH | -r REMOTE_PATH]         SSH into the folder in this terminal
 remote-dev run   [PATH | -r REMOTE_PATH] -- CMD… run one command on the server in the folder
 remote-dev path  [PATH]                          print the remote path a local path maps to
-remote-dev mount [--foreground]                  mount (repairs a stale mount)
-remote-dev umount                                unmount
+remote-dev mount [--foreground | --all]          mount (repairs a stale mount); --all = every server
+remote-dev umount [--all]                        unmount
 remote-dev autostart [status|on|off]             mount at every login (default on); see below
 remote-dev guard [status|install|uninstall] [--all | PROFILE...]
                                                  the VS Code guard, per profile
@@ -448,21 +455,21 @@ remote-dev access [status|check|grant|revoke] [PATH | -r REMOTE_PATH] [--recursi
 remote-dev speed [status|on|off|reset]           SSH connection sharing: one handshake, then every command reuses it
 remote-dev swap [status|add|remove] [--size 4G] [--path /swapfile] [--yes] [--dry-run]
                                                  swap file on the server, so a full server slows down instead of killing a window
-remote-dev status | doctor | config | version | help
+remote-dev status [--all] | doctor [--all] | config | version | help
 remote-dev uninstall [--unmount] [--purge] [--dry-run] [-y]
 ```
 
-* `PATH` is a **local** path under the mount. A file means "its folder".
-* Without `PATH`: the current directory if it is inside the mount, otherwise the default project.
+* `PATH` is a **local** path under a server's mount. A file means "its folder".
+* Without `--server` or `PATH`: the server whose mount contains the current directory, otherwise the default server.
 * `-r /abs/path` addresses the **server** directly, no mount needed.
 * `run` quotes every argument safely. For pipes or `&&` on the server wrap them: `remote-dev run -- bash -c 'cd x && make | tee log'`.
 * `remote-dev doctor` exits non-zero when something is broken, so it also works in scripts.
 
-Environment variables: `REMOTE_DEV_CONFIG` (alternative config file), `REMOTE_DEV_TERMINAL` (terminal emulator to use), `REMOTE_DEV_DRY_RUN=1` (print the launch command instead of running it), `REMOTE_DEV_LOCAL=1` (make the `code` wrapper open a mount folder locally).
+Environment variables: `REMOTE_DEV_SERVER` (server alias or label), `REMOTE_DEV_CONFIG` (exact config file), `REMOTE_DEV_TERMINAL` (terminal emulator to use), `REMOTE_DEV_DRY_RUN=1` (print the launch command instead of running it), `REMOTE_DEV_LOCAL=1` (make the `code` wrapper open a mount folder locally).
 
 ## Configuration
 
-`~/.config/remote-dev-kit/config` — plain `KEY="value"` lines (parsed, never executed). See [`examples/config.example`](../examples/config.example).
+`~/.config/remote-dev-kit/servers/<alias>.conf` — plain `KEY="value"` lines (parsed, never executed). See [`examples/config.example`](../examples/config.example).
 
 | Key | Meaning |
 |---|---|
@@ -476,12 +483,12 @@ Environment variables: `REMOTE_DEV_CONFIG` (alternative config file), `REMOTE_DE
 
 Right-click actions follow the **live mount** (host and folder are read from the kernel), so they stay correct even if the config and the mount ever disagree; `doctor` warns you when they do.
 
-Several servers: one config per server and `REMOTE_DEV_CONFIG=~/.config/remote-dev-kit/other remote-dev code`. The launchers and right-click scripts serve the main config.
+Several servers: run `./install.sh` again with each server's SSH alias (and distinct `--local-mount` directories, which default to `~/<ALIAS>`). All servers stay active simultaneously with their own mounts, application-menu launchers, and login services. Use `remote-dev servers` to list them, `remote-dev --server NAME …` to target one explicitly, `remote-dev default NAME` to switch the default, and `remote-dev forget NAME` to remove one.
 
 ## Tips
 
-* **After a restart.** The server folder is mounted again by itself when you log in (service `remote-dev-mount`, started by the installer). Give it a few seconds on a slow link; `remote-dev autostart status` tells you if it is up. Turn it off with `remote-dev autostart off`.
-* **One server at a time.** The application-menu launchers, the default project and `remote-dev code|term|shell` follow the server in `~/.config/remote-dev-kit/config`. Running `./install.sh` for a different alias switches them to that server, starting from generic defaults (remote home, `~/ALIAS` mount, no default project, the alias as label); the old alias in `~/.ssh/config` stays, and the installer tells you the command to unmount the old folder. Answers saved earlier are only reused when you run the installer again for the *same* alias.
+* **After a restart.** Each server folder is mounted again by itself when you log in (`remote-dev-mount-<alias>.service`, started by the installer). Give it a few seconds on a slow link; `remote-dev autostart status` tells you if it is up. Turn it off with `remote-dev autostart off`.
+* **Managing multiple servers.** Commands run inside a mount (`cd ~/SERVER-B/...`, `code .`, right-click in Files) automatically pick that server. Outside any mount, commands use the default server (`remote-dev default`) unless you pass `--server NAME` (or `--all` for `mount`, `umount`, `status`, and `doctor`). Running `./install.sh` with a different alias adds a new server starting from generic defaults; re-running with the *same* alias updates it using its saved answers.
 
 **Make the remote prompt unmistakable** (on the server, `~/.bashrc`):
 ```bash

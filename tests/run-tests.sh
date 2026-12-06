@@ -60,10 +60,11 @@ esac'
     s ptyxis 'echo "ptyxis $(printf "%q " "$@")" >>"$STUB_LOG"'
     s zenity 'echo "zenity $(printf "%q " "$@")" >>"$STUB_LOG"'
     s systemctl 'echo "systemctl $(printf "%q " "$@")" >>"$STUB_LOG"
+u=${@: -1}
 case "$*" in
-  *is-enabled*) [[ -f $STUB_LOG.enabled ]] && { echo enabled; exit 0; }; echo disabled; exit 1;;
-  *"enable --now"*) : >"$STUB_LOG.enabled";;
-  *"disable --now"*) rm -f "$STUB_LOG.enabled";;
+  *is-enabled*) [[ -f "$STUB_LOG.enabled.$u" ]] && { echo enabled; exit 0; }; echo disabled; exit 1;;
+  *"enable --now"*) : >"$STUB_LOG.enabled.$u";;
+  *"disable --now"*) rm -f "$STUB_LOG.enabled.$u";;
 esac'
     s sshfs 'echo "sshfs $(printf "%q " "$@")" >>"$STUB_LOG"
 echo "$1 fuse.sshfs $2" >>"$STUB_MOUNTS"'
@@ -115,13 +116,13 @@ new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"
 installed_ok; rc=$?
 check "exit 0" $rc
 H=$T/home
-check "config written"                    "$(has "$H/.config/remote-dev-kit/config" 'REMOTE_ROOT="/srv"'; echo $?)"
-check "config is private (600)"           "$([[ $(stat -c %a "$H/.config/remote-dev-kit/config") == 600 ]]; echo $?)"
+check "config written"                    "$(has "$H/.config/remote-dev-kit/servers/dev-server.conf" 'REMOTE_ROOT="/srv"'; echo $?)"
+check "config is private (600)"           "$([[ $(stat -c %a "$H/.config/remote-dev-kit/servers/dev-server.conf") == 600 ]]; echo $?)"
 check "remote-dev symlink exists"         "$([[ -L $H/.local/bin/remote-dev ]]; echo $?)"
 check "Nautilus 'code' script is +x"      "$([[ -x "$H/.local/share/nautilus/scripts/Open in VS Code (Remote)" ]]; echo $?)"
 check "Nautilus 'terminal' script is +x"  "$([[ -x "$H/.local/share/nautilus/scripts/Open Remote Terminal Here" ]]; echo $?)"
-check "terminal launcher named from label" "$(has "$H/.local/share/applications/remote-dev-terminal.desktop" 'Name=Contabo Odoo Terminal'; echo $?)"
-check "launchers carry the marker"        "$(has "$H/.local/share/applications/remote-dev-code.desktop" 'X-Managed-By=remote-dev-kit'; echo $?)"
+check "terminal launcher named from label" "$(has "$H/.local/share/applications/remote-dev-dev-server-terminal.desktop" 'Name=Contabo Odoo Terminal'; echo $?)"
+check "launchers carry the marker"        "$(has "$H/.local/share/applications/remote-dev-dev-server-code.desktop" 'X-Managed-By=remote-dev-kit'; echo $?)"
 check "VS Code extension installed"       "$(has "$T/exts" 'ms-vscode-remote.remote-ssh'; echo $?)"
 check "code wrapper installed (symlink to our shim)" "$([[ "$(readlink -f "$H/.local/bin/code")" == "$H/.local/share/remote-dev-kit/bin/code-shim" ]]; echo $?)"
 check "guard extension built and installed from a .vsix" "$(has "$T/log" '.vsix' && has "$T/exts" 'remote-dev-kit.remote-dev-guard'; echo $?)"
@@ -131,26 +132,28 @@ check "the user's own ssh block is untouched (only a marked block is appended)" 
 echo "Install: idempotent"
 installed_ok; rc=$?
 check "second run exits 0" $rc
-cp "$T/home/.config/remote-dev-kit/config" "$T/config.before"
+cp "$T/home/.config/remote-dev-kit/servers/dev-server.conf" "$T/config.before"
 rdk "$ROOT/install.sh" --yes --no-mount --no-vscode >"$T/out" 2>&1; rc=$?
-check "re-run with no flags reuses the saved answers" "$([[ $rc -eq 0 ]] && cmp -s "$T/config.before" "$T/home/.config/remote-dev-kit/config"; echo $?)"
+check "re-run with no flags reuses the saved answers" "$([[ $rc -eq 0 ]] && cmp -s "$T/config.before" "$T/home/.config/remote-dev-kit/servers/dev-server.conf"; echo $?)"
 check "extension not installed twice" "$([[ $(grep -c 'ms-vscode-remote.remote-ssh' "$T/exts") == 1 ]]; echo $?)"
 
-echo "Install: a different server starts from generic defaults (nothing carried over from the previous one)"
+echo "Install: a different server is added alongside and starts from generic defaults"
 new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"
-installed_ok                                   # server 1: dev-server, project apps/..., label "Contabo Odoo"
+installed_ok                                   # server 1: dev-server, project odoo/custom-addons, label "Contabo Odoo"
 rdk "$ROOT/install.sh" --yes --no-mount --no-vscode --host box2 --hostname 203.0.113.9 --user dev >"$T/out" 2>&1; rc=$?
-C2=$T/home/.config/remote-dev-kit/config
+C1=$T/home/.config/remote-dev-kit/servers/dev-server.conf
+C2=$T/home/.config/remote-dev-kit/servers/box2.conf
 check "second server: exit 0" $rc
 check "…host is the new one"                     "$(has "$C2" 'SSH_HOST="box2"'; echo $?)"
 check "…mount point is named after the alias"    "$(has "$C2" "LOCAL_MOUNT=\"$T/home/BOX2\""; echo $?)"
 check "…label is the alias, not the old label"   "$(has "$C2" 'LABEL="BOX2"'; echo $?)"
 check "…no default project from the old server"  "$(has "$C2" 'PROJECT=""'; echo $?)"
 check "…remote folder is not the old one"        "$(lacks "$C2" 'REMOTE_ROOT="/srv"'; echo $?)"
-check "…tells the user it is switching servers"  "$(has "$T/out" "Switching from 'dev-server' to 'box2'"; echo $?)"
-check "…launchers use the new label"             "$(has "$T/home/.local/share/applications/remote-dev-terminal.desktop" 'BOX2 Terminal'; echo $?)"
+check "…first server config is preserved"        "$([[ -f $C1 ]] && has "$C1" 'LABEL="Contabo Odoo"'; echo $?)"
+check "…tells the user it is adding alongside"   "$(has "$T/out" "Adding 'box2' alongside: dev-server"; echo $?)"
+check "…launchers use the new label (and keep the old)" "$(has "$T/home/.local/share/applications/remote-dev-box2-terminal.desktop" 'BOX2 Terminal' && has "$T/home/.local/share/applications/remote-dev-dev-server-terminal.desktop" 'Contabo Odoo Terminal'; echo $?)"
 rdk "$ROOT/install.sh" --yes --no-mount --no-vscode --host box2 >"$T/out" 2>&1
-check "…re-running for the same server keeps its answers" "$(has "$C2" 'LABEL="BOX2"' && lacks "$T/out" 'Switching from'; echo $?)"
+check "…re-running for the same server keeps its answers" "$(has "$C2" 'LABEL="BOX2"' && lacks "$T/out" 'Adding '; echo $?)"
 
 echo "Installer questions: a wrong key press asks again instead of silently meaning 'no'"
 ask_want() { # ask_want DEFAULT <<< input   → prints YES/NO, messages on stderr
@@ -166,7 +169,7 @@ OUT=$(printf '' | ask_want n);            check "end of input does not loop fore
 
 echo "Mount comes back after a restart (login service)"
 new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home; RD=$H/.local/bin/remote-dev
-UNIT=$H/.config/systemd/user/remote-dev-mount.service
+UNIT=$H/.config/systemd/user/remote-dev-mount-dev-server.service
 rdk "$ROOT/install.sh" --yes --host dev-server --remote-root /srv >"$T/out" 2>&1; rc=$?
 check "default install exits 0" $rc
 check "…writes the login service"                  "$([[ -f $UNIT ]]; echo $?)"
@@ -174,7 +177,7 @@ check "…the service carries our marker"            "$(has "$UNIT" 'X-Managed-B
 check "…runs remote-dev mount --foreground"        "$(has "$UNIT" "ExecStart=$H/.local/bin/remote-dev mount --foreground"; echo $?)"
 check "…unmounts cleanly when stopped"             "$(has "$UNIT" "ExecStop=$H/.local/bin/remote-dev umount"; echo $?)"
 check "…retries until the network and server answer" "$(has "$UNIT" 'Restart=on-failure' && has "$UNIT" 'StartLimitIntervalSec=0'; echo $?)"
-check "…enabled and started"                       "$(has "$T/log" 'enable --now remote-dev-mount.service'; echo $?)"
+check "…enabled and started"                       "$(has "$T/log" 'enable --now remote-dev-mount-dev-server.service'; echo $?)"
 check "…instead of a mount that dies at restart"   "$(lacks "$T/log" 'sshfs dev-server'; echo $?)"
 check "…warns when the folder is not mounted yet"  "$(has "$T/out" 'not mounted yet'; echo $?)"
 rdk "$RD" doctor >"$T/out" 2>&1
@@ -182,7 +185,7 @@ check "doctor: login mount is reported as fine"    "$(has "$T/out" 'Mounted agai
 rdk "$RD" autostart status >"$T/out" 2>&1; rc=$?
 check "autostart status: enabled, exit 0"          "$([[ $rc -eq 0 ]] && has "$T/out" 'mounted automatically at every login'; echo $?)"
 rdk "$RD" autostart off >"$T/out" 2>&1; rc=$?
-check "autostart off: disabled and the unit removed" "$([[ $rc -eq 0 && ! -e $UNIT ]] && has "$T/log" 'disable --now remote-dev-mount.service'; echo $?)"
+check "autostart off: disabled and the unit removed" "$([[ $rc -eq 0 && ! -e $UNIT ]] && has "$T/log" 'disable --now remote-dev-mount-dev-server.service'; echo $?)"
 rdk "$RD" doctor >"$T/out" 2>&1
 check "doctor: says a restart loses the mount, and the fix" "$(has "$T/out" 'NOT mounted again after a restart' && has "$T/out" 'remote-dev autostart on'; echo $?)"
 rdk "$RD" autostart status >"$T/out" 2>&1; rc=$?
@@ -191,25 +194,25 @@ rdk "$RD" autostart on >"$T/out" 2>&1; rc=$?
 check "autostart on: recreates the service" "$([[ $rc -eq 0 && -f $UNIT ]] && has "$T/out" 'every login'; echo $?)"
 rdk "$RD" autostart bogus >"$T/out" 2>&1; rc=$?
 check "autostart: unknown argument fails" "$([[ $rc -ne 0 ]]; echo $?)"
-printf '[Service]\nExecStart=/bin/true\n' >"$UNIT"; : >"$T/log"; rm -f "$T/log.enabled"
+printf '[Service]\nExecStart=/bin/true\n' >"$UNIT"; : >"$T/log"; rm -f "$T/log.enabled"*
 rdk "$RD" autostart on >"$T/out" 2>&1; rc=$?
 check "a service file that is not ours is never overwritten" "$([[ $rc -ne 0 ]] && has "$UNIT" 'ExecStart=/bin/true' && lacks "$T/log" 'enable --now'; echo $?)"
 rdk "$RD" autostart off >"$T/out" 2>&1
 check "…nor removed by autostart off" "$(has "$UNIT" 'ExecStart=/bin/true'; echo $?)"
 new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home
 rdk "$ROOT/install.sh" --yes --host dev-server --remote-root /srv --no-autostart >"$T/out" 2>&1
-check "--no-autostart: mounts once, no service" "$(has "$T/log" 'sshfs dev-server:/srv' && lacks "$T/log" 'enable --now' && [[ ! -e $H/.config/systemd/user/remote-dev-mount.service ]]; echo $?)"
+check "--no-autostart: mounts once, no service" "$(has "$T/log" 'sshfs dev-server:/srv' && lacks "$T/log" 'enable --now' && [[ ! -e $H/.config/systemd/user/remote-dev-mount-dev-server.service ]]; echo $?)"
 check "--no-autostart: tells how to mount after a restart" "$(has "$T/out" 'after a restart run: remote-dev mount'; echo $?)"
 new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home
 rdk "$ROOT/install.sh" --yes --host dev-server --remote-root /srv --no-mount >"$T/out" 2>&1
-check "--no-mount: no service either" "$(lacks "$T/log" 'enable --now' && [[ ! -e $H/.config/systemd/user/remote-dev-mount.service ]]; echo $?)"
+check "--no-mount: no service either" "$(lacks "$T/log" 'enable --now' && [[ ! -e $H/.config/systemd/user/remote-dev-mount-dev-server.service ]]; echo $?)"
 new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home
 rdk "$ROOT/install.sh" --yes --dry-run --host dev-server --remote-root /srv >"$T/out" 2>&1
-check "dry run: nothing written, nothing enabled" "$([[ ! -e $H/.config/systemd/user/remote-dev-mount.service ]] && lacks "$T/log" 'enable --now'; echo $?)"
+check "dry run: nothing written, nothing enabled" "$([[ ! -e $H/.config/systemd/user/remote-dev-mount-dev-server.service ]] && lacks "$T/log" 'enable --now'; echo $?)"
 new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home
 rdk "$ROOT/install.sh" --yes --host dev-server --remote-root /srv >"$T/out" 2>&1
 rdk "$ROOT/uninstall.sh" --yes >"$T/out" 2>&1
-check "uninstall removes the login service" "$([[ ! -e $H/.config/systemd/user/remote-dev-mount.service ]] && has "$T/log" 'disable --now remote-dev-mount.service'; echo $?)"
+check "uninstall removes the login service" "$([[ ! -e $H/.config/systemd/user/remote-dev-mount-dev-server.service ]] && has "$T/log" 'disable --now remote-dev-mount-dev-server.service'; echo $?)"
 
 echo "Install: creates the SSH alias when missing"
 new_sandbox; printf 'Host other\n    HostName 1.2.3.4\n' >"$T/home/.ssh/config"
@@ -218,7 +221,7 @@ check "exit 0" $rc
 check "block added"          "$(has "$T/home/.ssh/config" 'Host newbox'; echo $?)"
 check "hostname/user/port"   "$([[ -n $(grep -A5 'Host newbox' "$T/home/.ssh/config" | grep -E 'HostName 203.0.113.9') && -n $(grep 'Port 2222' "$T/home/.ssh/config") ]]; echo $?)"
 check "old entry preserved"  "$(has "$T/home/.ssh/config" 'Host other'; echo $?)"
-check "no layout flags: mount and label come from the alias" "$(has "$T/home/.config/remote-dev-kit/config" "LOCAL_MOUNT=\"$T/home/NEWBOX\"" && has "$T/home/.config/remote-dev-kit/config" 'LABEL="NEWBOX"'; echo $?)"
+check "no layout flags: mount and label come from the alias" "$(has "$T/home/.config/remote-dev-kit/servers/newbox.conf" "LOCAL_MOUNT=\"$T/home/NEWBOX\"" && has "$T/home/.config/remote-dev-kit/servers/newbox.conf" 'LABEL="NEWBOX"'; echo $?)"
 check "config is private (600)" "$([[ $(stat -c %a "$T/home/.ssh/config") == 600 ]]; echo $?)"
 check "a backup was made"    "$([[ -n $(ls "$T/home/.ssh"/config.bak-* 2>/dev/null) ]]; echo $?)"
 rdk "$ROOT/install.sh" --yes --no-mount --no-vscode --host newbox --hostname 203.0.113.9 --user dev --remote-root /srv >"$T/out" 2>&1
@@ -457,8 +460,8 @@ check "--force replaces it (backed up)" "$(has "$H/.local/share/nautilus/scripts
 echo "Autostart"
 new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home
 rdk "$ROOT/install.sh" --yes --host dev-server --remote-root /srv --project odoo/custom-addons --label "Contabo Odoo" --autostart >"$T/install.out" 2>&1
-check "unit written" "$(has "$H/.config/systemd/user/remote-dev-mount.service" 'mount --foreground'; echo $?)"
-check "systemctl enable --now called" "$(has "$T/log" 'enable --now remote-dev-mount.service'; echo $?)"
+check "unit written" "$(has "$H/.config/systemd/user/remote-dev-mount-dev-server.service" 'mount --foreground'; echo $?)"
+check "systemctl enable --now called" "$(has "$T/log" 'enable --now remote-dev-mount-dev-server.service'; echo $?)"
 check "no direct mount when autostart is used" "$(lacks "$T/log" 'sshfs '; echo $?)"
 
 echo "Uninstall"
@@ -470,13 +473,13 @@ check "exit 0" $rc
 check "symlink removed"          "$([[ ! -e $H/.local/bin/remote-dev && ! -L $H/.local/bin/remote-dev ]]; echo $?)"
 check "code wrapper removed"     "$([[ ! -e $H/.local/bin/code && ! -L $H/.local/bin/code ]]; echo $?)"
 check "guard extension uninstalled" "$(has "$T/log" '--uninstall-extension remote-dev-kit.remote-dev-guard' && lacks "$T/exts" 'remote-dev-guard'; echo $?)"
-check "launchers removed"        "$([[ ! -e $H/.local/share/applications/remote-dev-terminal.desktop ]]; echo $?)"
+check "launchers removed"        "$([[ ! -e $H/.local/share/applications/remote-dev-box2-terminal.desktop ]]; echo $?)"
 check "right-click scripts removed" "$([[ ! -e "$H/.local/share/nautilus/scripts/Open in VS Code (Remote)" ]]; echo $?)"
 check "someone else's script kept" "$([[ -f "$H/.local/share/nautilus/scripts/My Own Script" ]]; echo $?)"
-check "config kept without --purge" "$([[ -f $H/.config/remote-dev-kit/config ]]; echo $?)"
+check "config kept without --purge" "$([[ -f $H/.config/remote-dev-kit/servers/box2.conf ]]; echo $?)"
 check "ssh host block kept without --purge" "$(has "$H/.ssh/config" 'Host box2'; echo $?)"
 rdk "$ROOT/uninstall.sh" --yes --purge >"$T/out" 2>&1
-check "--purge removes the config"     "$([[ ! -e $H/.config/remote-dev-kit/config ]]; echo $?)"
+check "--purge removes the config"     "$([[ ! -e $H/.config/remote-dev-kit/servers/box2.conf && ! -e $H/.config/remote-dev-kit/default ]]; echo $?)"
 check "--purge removes only our SSH block" "$(lacks "$H/.ssh/config" 'Host box2'; echo $?)"
 check "…and keeps the user's own entry"   "$(has "$H/.ssh/config" 'Host dev-server'; echo $?)"
 
@@ -485,7 +488,7 @@ new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home; 
 echo vs-profile >"$T/profiles"
 installed_ok --vscode-profile vs-profile; rc=$?
 check "install with --vscode-profile exits 0" $rc
-check "config stores the profile"                 "$(has "$H/.config/remote-dev-kit/config" 'VSCODE_PROFILE="vs-profile"'; echo $?)"
+check "config stores the profile"                 "$(has "$H/.config/remote-dev-kit/servers/dev-server.conf" 'VSCODE_PROFILE="vs-profile"'; echo $?)"
 check "Remote-SSH installed into the profile"     "$(has "$T/exts.vs-profile" 'ms-vscode-remote.remote-ssh'; echo $?)"
 check "guard installed into the profile"          "$(has "$T/exts.vs-profile" 'remote-dev-kit.remote-dev-guard'; echo $?)"
 check "guard installed into the default profile too" "$(has "$T/exts" 'remote-dev-kit.remote-dev-guard'; echo $?)"
@@ -731,6 +734,107 @@ installed_ok --swap-size 100M; check "an invalid --swap-size stops the installer
 sw 7941 531 0 password 50000 absent 0 ops /home/ops ""
 installed_ok --add-swap; rc=$?
 check "--add-swap without a terminal and a sudo password: warns, does not fail the install" "$([[ $rc -eq 0 ]] && has "$T/install.out" 'Not added'; echo $?)"
+
+echo "Multiple servers (unlimited servers side by side)"
+new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home; RD=$H/.local/bin/remote-dev
+printf 'vs-profile\nJava\n' >"$T/profiles"
+rdk "$ROOT/install.sh" --yes --host dev-server --remote-root /srv --project odoo/custom-addons --label "Server One" --autostart >"$T/out1" 2>&1; rc1=$?
+rdk "$ROOT/install.sh" --yes --host box2 --hostname 203.0.113.9 --user dev --remote-root /opt --project proj/app --label "Box Two" --vscode-profile vs-profile --autostart >"$T/out2" 2>&1; rc2=$?
+rdk "$ROOT/install.sh" --yes --host box3 --hostname 203.0.113.10 --user ops --remote-root /var/www --label "Box Three" --vscode-profile Java --no-mount >"$T/out3" 2>&1; rc3=$?
+check "three servers install cleanly" "$([[ $rc1 -eq 0 && $rc2 -eq 0 && $rc3 -eq 0 ]]; echo $?)"
+check "all three server configs exist" "$([[ -f $H/.config/remote-dev-kit/servers/dev-server.conf && -f $H/.config/remote-dev-kit/servers/box2.conf && -f $H/.config/remote-dev-kit/servers/box3.conf ]]; echo $?)"
+check "per-server launchers exist and pass --server" "$(has "$H/.local/share/applications/remote-dev-dev-server-code.desktop" '--server dev-server code' && has "$H/.local/share/applications/remote-dev-box2-terminal.desktop" '--server box2 term' && has "$H/.local/share/applications/remote-dev-box3-code.desktop" '--server box3 code'; echo $?)"
+check "per-server login mount units exist" "$([[ -f $H/.config/systemd/user/remote-dev-mount-dev-server.service && -f $H/.config/systemd/user/remote-dev-mount-box2.service ]]; echo $?)"
+check "duplicate local mount point across servers is rejected" "$(rdk "$ROOT/install.sh" --yes --host box4 --hostname 203.0.113.11 --user ops --local-mount "$H/BOX2" --no-mount >"$T/dup" 2>&1; [[ $? -ne 0 ]] && has "$T/dup" 'already used by server'; echo $?)"
+
+mount_stub
+echo "box2:/opt/ fuse.sshfs $H/BOX2" >>"$T/mounts"
+mkdir -p "$H/BOX2/proj/app"
+rdk "$RD" servers >"$T/out" 2>&1; rc=$?
+check "remote-dev servers lists all 3 and marks default" "$([[ $rc -eq 0 ]] && grep -qE '^\* dev-server ' "$T/out" && grep -qE '^  box2 ' "$T/out" && grep -qE '^  box3 ' "$T/out"; echo $?)"
+
+# Path-based auto-selection & code-shim & Nautilus across servers
+check "path inside server 1 mount → server 1" "$([[ $(rdk "$RD" path "$H/DEV-SERVER/odoo/custom-addons") == /srv/odoo/custom-addons ]]; echo $?)"
+check "path inside server 2 mount → server 2" "$([[ $(rdk "$RD" path "$H/BOX2/proj/app") == /opt/proj/app ]]; echo $?)"
+check "cd inside server 2 mount → server 2" "$([[ $(cd "$H/BOX2/proj" && rdk "$RD" path) == /opt/proj ]]; echo $?)"
+: >"$T/log"; rdk PATH="$H/.local/bin:$T/stubs:/usr/bin:/bin" "$H/.local/bin/code" "$H/BOX2/proj/app" >"$T/out" 2>&1
+check "code wrapper picks server 2 and its profile" "$(has "$T/log" "$(qs code --profile vs-profile --new-window --remote ssh-remote+box2 /opt/proj/app)"; echo $?)"
+S="$H/.local/share/nautilus/scripts"
+: >"$T/log"; rdk NAUTILUS_SCRIPT_SELECTED_FILE_PATHS="$H/BOX2/proj/app"$'\n' "$S/Open in VS Code (Remote)" >"$T/out" 2>&1
+check "Nautilus opens server 2 with its profile" "$(has "$T/log" "$(qs code --profile vs-profile --new-window --remote ssh-remote+box2 /opt/proj/app)"; echo $?)"
+: >"$T/log"; rdk NAUTILUS_SCRIPT_SELECTED_FILE_PATHS="$H/DEV-SERVER/odoo"$'\n' "$S/Open in VS Code (Remote)" >"$T/out" 2>&1
+check "Nautilus opens server 1 with default profile" "$(has "$T/log" "$(qs code --new-window --remote ssh-remote+dev-server /srv/odoo)"; echo $?)"
+
+# Explicit --server, label matching, REMOTE_DEV_SERVER, unknown server
+: >"$T/log"; rdk "$RD" --server box2 code >"$T/out" 2>&1
+check "--server by alias works" "$(has "$T/log" "$(qs code --profile vs-profile --new-window --remote ssh-remote+box2 /opt/proj/app)"; echo $?)"
+: >"$T/log"; rdk "$RD" --server "box two" code >"$T/out" 2>&1
+check "--server by label (case-insensitive) works" "$(has "$T/log" "$(qs code --profile vs-profile --new-window --remote ssh-remote+box2 /opt/proj/app)"; echo $?)"
+: >"$T/log"; rdk REMOTE_DEV_SERVER=box3 "$RD" code >"$T/out" 2>&1
+check "REMOTE_DEV_SERVER works" "$(has "$T/log" "$(qs code --profile Java --new-window --remote ssh-remote+box3 /var/www)"; echo $?)"
+rdk "$RD" --server missing code >"$T/out" 2>&1; check "unknown --server fails clearly" "$([[ $? -ne 0 ]] && has "$T/out" 'No server called'; echo $?)"
+
+# default & --default & guard with no default
+check "default prints dev-server" "$([[ $(rdk "$RD" default) == dev-server ]]; echo $?)"
+rdk "$RD" default box2 >"$T/out" 2>&1
+check "remote-dev default box2 switches default" "$([[ $(rdk "$RD" default) == box2 ]]; echo $?)"
+: >"$T/log"; (cd "$T" && rdk "$RD" code >"$T/out" 2>&1)
+check "command outside mounts now uses the new default (box2)" "$(has "$T/log" "$(qs code --profile vs-profile --new-window --remote ssh-remote+box2 /opt/proj/app)"; echo $?)"
+rdk "$ROOT/install.sh" --yes --host box3 --default --no-mount --no-vscode >"$T/out" 2>&1
+check "install.sh --default sets the default" "$([[ $(rdk "$RD" default) == box3 ]]; echo $?)"
+
+# --all operations
+: >"$T/log"; rdk "$RD" mount --all >"$T/out" 2>&1; rc=$?
+check "mount --all mounts unmounted servers" "$([[ $rc -eq 0 ]] && has "$T/log" 'sshfs box3:/var/www'; echo $?)"
+: >"$T/log"; rdk "$RD" umount --all >"$T/out" 2>&1; rc=$?
+check "umount --all unmounts all mounted servers" "$([[ $rc -eq 0 ]] && has "$T/log" "fusermount3 -u $H/DEV-SERVER" && has "$T/log" "fusermount3 -u $H/BOX2"; echo $?)"
+rdk "$RD" status --all >"$T/out" 2>&1; check "status --all covers all servers" "$(has "$T/out" 'Server dev-server' && has "$T/out" 'Server box2' && has "$T/out" 'Server box3'; echo $?)"
+rdk "$RD" doctor --all >"$T/out" 2>&1; rc=$?
+check "doctor --all checks all servers" "$([[ $rc -eq 0 ]] && has "$T/out" 'Server dev-server' && has "$T/out" 'Server box2' && has "$T/out" 'Server box3'; echo $?)"
+
+# forget & no-default behavior
+rdk "$RD" forget box3 --dry-run >"$T/out" 2>&1
+check "forget --dry-run keeps box3" "$([[ -f $H/.config/remote-dev-kit/servers/box3.conf ]] && has "$T/out" 'Dry run'; echo $?)"
+rdk "$RD" forget box3 --yes >"$T/out" 2>&1; rc=$?
+check "forget --yes removes box3 config and launchers, keeps SSH alias and others" "$([[ $rc -eq 0 && ! -e $H/.config/remote-dev-kit/servers/box3.conf && ! -e $H/.local/share/applications/remote-dev-box3-code.desktop ]] && [[ -f $H/.config/remote-dev-kit/servers/dev-server.conf && -f $H/.config/remote-dev-kit/servers/box2.conf ]] && has "$H/.ssh/config" 'Host box3'; echo $?)"
+(cd "$T" && rdk "$RD" code >"$T/out" 2>&1); rc=$?
+check "with 2 servers and no default, outside-mount command asks user to pick" "$([[ $rc -ne 0 ]] && has "$T/out" 'remote-dev default'; echo $?)"
+mount_stub
+: >"$T/log"; (cd "$H/DEV-SERVER/odoo" && rdk "$RD" code >"$T/out" 2>&1)
+check "…while inside a server mount it still auto-selects that server" "$(has "$T/log" "$(qs code --new-window --remote ssh-remote+dev-server /srv/odoo)"; echo $?)"
+rdk "$RD" guard status >"$T/out" 2>&1; rc=$?
+check "guard status succeeds even with multiple servers and no default" "$([[ $rc -eq 0 ]] && has "$T/out" "profile 'vs-profile'"; echo $?)"
+
+# uninstall removes all servers
+rdk "$ROOT/uninstall.sh" --yes --unmount --purge >"$T/out" 2>&1; rc=$?
+check "uninstall --unmount --purge cleans all multi-server state and keeps user SSH entry" "$([[ $rc -eq 0 && ! -e $H/.config/remote-dev-kit && ! -e $H/.config/systemd/user/remote-dev-mount-dev-server.service && ! -e $H/.config/systemd/user/remote-dev-mount-box2.service && ! -e $H/.local/share/applications/remote-dev-dev-server-code.desktop && ! -e $H/.local/share/applications/remote-dev-box2-code.desktop ]] && has "$H/.ssh/config" 'Host dev-server'; echo $?)"
+
+echo "Upgrade from v1.2 single-server layout"
+new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"; H=$T/home; RD=$H/.local/bin/remote-dev
+mkdir -p "$H/.config/remote-dev-kit" "$H/.config/systemd/user" "$H/.local/share/applications" "$H/.local/bin" "$H/.local/share/remote-dev-kit/bin"
+cat >"$H/.config/remote-dev-kit/config" <<EOF
+SSH_HOST="dev-server"
+REMOTE_ROOT="/srv"
+LOCAL_MOUNT="$H/DEV-SERVER"
+PROJECT="odoo/custom-addons"
+LABEL="Legacy Box"
+MOUNT_OPTIONS=""
+VSCODE_PROFILE=""
+EOF
+cat >"$H/.config/systemd/user/remote-dev-mount.service" <<EOF
+# X-Managed-By=remote-dev-kit
+[Service]
+ExecStart=$H/.local/bin/remote-dev mount --foreground
+EOF
+: >"$T/log.enabled.remote-dev-mount.service"
+printf '[Desktop Entry]\nName=Legacy Box Terminal\nX-Managed-By=remote-dev-kit\n' >"$H/.local/share/applications/remote-dev-terminal.desktop"
+printf '[Desktop Entry]\nName=Legacy Box VS Code\nX-Managed-By=remote-dev-kit\n' >"$H/.local/share/applications/remote-dev-code.desktop"
+ln -sfn "$ROOT/bin/remote-dev" "$H/.local/bin/remote-dev"
+rdk "$RD" servers >"$T/out" 2>&1; check "legacy layout works read-only in servers" "$(has "$T/out" '* dev-server'; echo $?)"
+rdk "$RD" doctor >"$T/out" 2>&1; check "doctor notes legacy format" "$(has "$T/out" 'old one-server format'; echo $?)"
+rdk "$ROOT/install.sh" --yes --host box2 --hostname 203.0.113.9 --user dev --remote-root /opt --autostart >"$T/out" 2>&1; rc=$?
+check "adding a second server upgrades the v1.2 server automatically" "$([[ $rc -eq 0 && ! -e $H/.config/remote-dev-kit/config && -f $H/.config/remote-dev-kit/servers/dev-server.conf && -f $H/.config/remote-dev-kit/servers/box2.conf ]]; echo $?)"
+check "…migrated server keeps default, gets per-server launchers and mount service" "$([[ $(rdk "$RD" default) == dev-server ]] && has "$H/.local/share/applications/remote-dev-dev-server-terminal.desktop" 'Legacy Box Terminal' && [[ ! -e $H/.local/share/applications/remote-dev-terminal.desktop && ! -e $H/.config/systemd/user/remote-dev-mount.service && -f $H/.config/systemd/user/remote-dev-mount-dev-server.service && -f $H/.config/systemd/user/remote-dev-mount-box2.service ]]; echo $?)"
 
 echo "Guard extension: packaging"
 V=$(mktemp -d)

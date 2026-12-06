@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.0 — 2026-12-06
+
+### Added
+- **Unlimited servers side by side**: re-run `./install.sh` with a new SSH alias to add another server alongside existing ones. Each server gets its own config (`~/.config/remote-dev-kit/servers/<alias>.conf`), local mount point, application-menu launchers (`<Label> Terminal` / `<Label> VS Code`), and systemd login-mount service (`remote-dev-mount-<alias>.service`).
+- **Automatic server selection**: commands inside a mount (`cd ~/SERVER-B/...`, `code .`, Files right-click scripts, `remote-dev path|code|term|shell|run`) automatically pick the server for that folder. Outside a mount, `--server NAME` (or `REMOTE_DEV_SERVER=NAME`) selects a server by alias or label, or it uses the default server.
+- New commands: `remote-dev servers` (list servers, mount status, login mount, default), `remote-dev default [NAME]` (show/set default server), `remote-dev forget NAME [--yes]` (remove one server cleanly), and `--all` on `mount`, `umount`, `status`, and `doctor`.
+- `--default` flag on `./install.sh` to make the installed server the default immediately.
+- Seamless automatic upgrade from the v1.2 single-server layout (`config`, `remote-dev-mount.service`, `remote-dev-*.desktop`) when re-running `./install.sh` or adding a second server.
+
+### Fixed
+- Added `TimeoutStopSec=10` to the systemd login-mount unit so stopping or restarting a mount service does not wait 90 seconds on a lingering SSH ControlMaster socket.
+
 ## 1.2.1 — 2026-12-02
 
 ### Changed

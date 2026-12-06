@@ -22,7 +22,7 @@ right-click actions and the login-mount service.
 Files that were not created by remote-dev-kit are never touched.
 
   --unmount    also unmount the sshfs folder
-  --purge      also delete the config file and the SSH host blocks the installer added
+  --purge      also delete the server configs and the SSH host blocks the installer added
                (~/.ssh/config is backed up first)
   --dry-run    show what would be removed
   -y, --yes    don't ask
@@ -58,34 +58,51 @@ remove_managed() { # PATH
 }
 
 step "Stopping the login-mount service"
-unit="$RDK_SYSTEMD_DIR/remote-dev-mount.service"
-if [[ -f $unit ]] && is_managed "$unit"; then
-    if command -v systemctl >/dev/null 2>&1; then
-        run systemctl --user disable --now remote-dev-mount.service 2>/dev/null || true
+any_unit=0 removed_unit=0
+for unit in "$RDK_SYSTEMD_DIR/remote-dev-mount.service" "$RDK_SYSTEMD_DIR"/remote-dev-mount-*.service; do
+    [[ -e $unit ]] || continue
+    any_unit=1
+    if is_managed "$unit"; then
+        uname=$(basename -- "$unit")
+        if command -v systemctl >/dev/null 2>&1; then
+            run systemctl --user disable --now "$uname" 2>/dev/null || true
+        fi
+        run rm -f -- "$unit"
+        ok "Removed $unit"
+        removed_unit=1
+    else
+        warn "Kept $unit (not created by $RDK_NAME)"
     fi
-    run rm -f -- "$unit"
+done
+if ((removed_unit)); then
     command -v systemctl >/dev/null 2>&1 && run systemctl --user daemon-reload 2>/dev/null || true
-    ok "Removed $unit"
-else
+elif ((!any_unit)); then
     info "No service installed"
 fi
 
 if [[ $UNMOUNT == 1 ]]; then
     step "Unmounting"
-    if [[ -f $RDK_CONFIG ]]; then
-        load_config
-        if is_mounted; then
-            fuse_umount || fuse_umount z
-            ok "Unmounted $LOCAL_MOUNT"
-        else
-            info "Not mounted"
-        fi
-    fi
+    while IFS= read -r f; do
+        (
+            RDK_CONFIG=$f RDK_SELECTED=1
+            load_config
+            if is_mounted; then
+                fuse_umount || fuse_umount z
+                ok "Unmounted $LOCAL_MOUNT"
+            else
+                info "Not mounted: $LOCAL_MOUNT"
+            fi
+        ) || true
+    done < <(server_files)
 fi
 
 step "Removing launchers and right-click actions"
 remove_managed "$RDK_APPS_DIR/remote-dev-terminal.desktop"
 remove_managed "$RDK_APPS_DIR/remote-dev-code.desktop"
+for p in "$RDK_APPS_DIR"/remote-dev-*-terminal.desktop "$RDK_APPS_DIR"/remote-dev-*-code.desktop; do
+    [[ -e $p ]] || continue
+    remove_managed "$p"
+done
 remove_managed "$RDK_NAUTILUS_DIR/Open in VS Code (Remote)"
 remove_managed "$RDK_NAUTILUS_DIR/Open Remote Terminal Here"
 command -v update-desktop-database >/dev/null 2>&1 && run update-desktop-database "$RDK_APPS_DIR" 2>/dev/null || true
@@ -99,10 +116,15 @@ elif [[ -e $shim ]]; then
     warn "Kept $shim (not ours)"
 fi
 if find_real_code; then
-    CFG_VSCODE_PROFILE=""
-    [[ ! -f $RDK_CONFIG ]] || read_config "$RDK_CONFIG" CFG_
     targets=("")
-    [[ -z $CFG_VSCODE_PROFILE ]] || targets+=("$CFG_VSCODE_PROFILE")
+    seen_profiles=$'\n'
+    while IFS= read -r f; do
+        vp=$(server_field "$f" VSCODE_PROFILE)
+        if [[ -n $vp && $seen_profiles != *$'\n'"$vp"$'\n'* ]]; then
+            seen_profiles+="$vp"$'\n'
+            targets+=("$vp")
+        fi
+    done < <(server_files)
     for t in "${targets[@]}"; do
         pa=(); [[ -z $t ]] || pa=(--profile "$t")
         exts=$("$REAL_CODE" --list-extensions "${pa[@]}" 2>/dev/null || true)
@@ -130,14 +152,16 @@ fi
 
 if [[ $PURGE == 1 ]]; then
     step "Purging configuration"
-    if [[ -f $RDK_CONFIG ]]; then
-        run rm -f -- "$RDK_CONFIG"
-        run rmdir --ignore-fail-on-non-empty -- "$(dirname -- "$RDK_CONFIG")"
-        ok "Removed $RDK_CONFIG"
-    fi
+    for p in "$RDK_SERVERS_DIR"/*.conf "$RDK_DEFAULT_FILE" "$RDK_LEGACY_CONFIG" "${REMOTE_DEV_CONFIG:-}"; do
+        [[ -n $p && -f $p ]] || continue
+        run rm -f -- "$p"
+        ok "Removed $p"
+    done
+    [[ ! -d $RDK_SERVERS_DIR ]] || run rmdir --ignore-fail-on-non-empty -- "$RDK_SERVERS_DIR"
+    [[ ! -d $RDK_CONFIG_DIR ]] || run rmdir --ignore-fail-on-non-empty -- "$RDK_CONFIG_DIR"
     ssh_config_remove_blocks
 else
-    info "Config kept at $RDK_CONFIG (use --purge to delete it and the SSH host blocks)."
+    info "Configs kept in $RDK_CONFIG_DIR (use --purge to delete them and the SSH host blocks)."
 fi
 
 echo

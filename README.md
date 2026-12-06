@@ -71,6 +71,19 @@ If the alias is new, it also asks:
 
 It uses the defaults above. `./install.sh --help` lists every option.
 
+## More than one server
+
+Run `./install.sh` again and give a different **SSH host alias** for each server. Every server gets its own local folder (e.g. `~/SERVER-A`, `~/SERVER-B`), application-menu launchers, and login mount.
+
+```bash
+remote-dev servers            # list all configured servers (* = default)
+remote-dev --server NAME code # open a specific server
+remote-dev default NAME       # change the default server
+remote-dev forget NAME        # remove a server from this machine
+```
+
+Inside any mounted folder (`cd ~/SERVER-B/myapp`), `remote-dev` and `code .` automatically pick that server.
+
 ## When it finishes
 
 `remote-dev doctor` runs at the end and says what, if anything, to fix. Then:

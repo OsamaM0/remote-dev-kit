@@ -14,7 +14,17 @@ usage() {
     cat <<EOF
 remote-dev $RDK_VERSION — work on your remote server as if it were local.
 
-Usage: remote-dev <command> [arguments]
+Usage: remote-dev [--server NAME] <command> [arguments]
+
+Servers (as many as you like; each has its own folder, launchers and login mount)
+  servers                          list them: folder, mounted or not, mounted at login, default
+  default [NAME]                   show or set the default server
+  forget NAME [--yes]              remove a server from this machine (its login mount, launchers and
+                                   config; the SSH alias and the files on the server are kept)
+  Add a server: run ./install.sh again and type a new SSH alias.
+
+Which server a command uses: --server NAME (or REMOTE_DEV_SERVER), else the server whose
+folder you are in (or whose folder PATH is in), else the default server.
 
 Open things
   code  [PATH | -r REMOTE_PATH]    open VS Code (Remote - SSH) on the folder
@@ -29,8 +39,8 @@ PATH is a local path under the mount point. With no PATH, the current directory 
 used when it is inside the mount, otherwise the default project from the config.
 
 Mount
-  mount [--foreground]             mount the remote folder (repairs a stale mount)
-  umount                           unmount it
+  mount [--foreground | --all]     mount the remote folder (repairs a stale mount); --all = every server
+  umount [--all]                   unmount it
   autostart [status|on|off]        mount at every login, so the folder is still there after a restart
                                    (on by default; a plain sshfs mount is gone after a reboot)
 
@@ -54,8 +64,8 @@ Server memory
                                    killing a VS Code window (uses sudo THERE; you type its password)
 
 Diagnostics
-  status                           one-screen summary
-  doctor                           check everything, explain what to fix
+  status [--all]                   one-screen summary
+  doctor [--all]                   check everything, explain what to fix
   config                           show the effective configuration
 
 Housekeeping
@@ -64,8 +74,8 @@ Housekeeping
 
 Docs: $RDK_SHARE/README.md   (full guide: $RDK_SHARE/docs/GUIDE.md)
 
-Environment: REMOTE_DEV_CONFIG (config file), REMOTE_DEV_DRY_RUN=1 (print instead of launching),
-REMOTE_DEV_TERMINAL (terminal emulator to use).
+Environment: REMOTE_DEV_SERVER (server to use), REMOTE_DEV_CONFIG (use exactly this config file),
+REMOTE_DEV_DRY_RUN=1 (print instead of launching), REMOTE_DEV_TERMINAL (terminal emulator to use).
 EOF
 }
 
@@ -133,12 +143,20 @@ parse_target() {
         esac
     done
 
+    # The folder decides the server: a path inside a server's mount belongs to that server.
+    if [[ -n $local_path ]]; then
+        [[ -d $local_path ]] || local_path=$(dirname -- "$local_path")
+        select_server "$local_path"
+    else
+        select_server "$PWD"
+    fi
+    load_config
+
     if [[ -n $remote ]]; then
         [[ $remote == /* ]] || die "--remote needs an absolute path on the server"
         R_HOST=$SSH_HOST
         R_PATH=$remote
     elif [[ -n $local_path ]]; then
-        [[ -d $local_path ]] || local_path=$(dirname -- "$local_path")
         resolve_local "$local_path" || die "$R_ERR"
     elif resolve_local "$PWD" 2>/dev/null; then
         :   # current directory is inside the mount
@@ -150,12 +168,11 @@ parse_target() {
 no_rest() { ((${#REST_ARGS[@]} == 0)) || die "Unexpected arguments after --"; }
 
 # ------------------------------------------------------------ commands ----
-cmd_code()  { load_config; parse_target "$@"; no_rest; open_code "$R_HOST" "$R_PATH"; }
-cmd_term()  { load_config; parse_target "$@"; no_rest; open_terminal "$R_HOST" "$R_PATH"; }
-cmd_shell() { load_config; parse_target "$@"; no_rest; run ssh -t "$R_HOST" "$(remote_cd_cmd "$R_PATH")"; }
+cmd_code()  { parse_target "$@"; no_rest; open_code "$R_HOST" "$R_PATH"; }
+cmd_term()  { parse_target "$@"; no_rest; open_terminal "$R_HOST" "$R_PATH"; }
+cmd_shell() { parse_target "$@"; no_rest; run ssh -t "$R_HOST" "$(remote_cd_cmd "$R_PATH")"; }
 
 cmd_run() {
-    load_config
     parse_target "$@"
     ((${#REST_ARGS[@]})) || die "usage: remote-dev run [PATH | -r REMOTE_PATH] -- COMMAND..."
     local q c flags=()
@@ -166,7 +183,6 @@ cmd_run() {
 }
 
 cmd_path() {
-    load_config
     parse_target "$@"; no_rest
     printf '%s\n' "$R_PATH"
 }
@@ -175,7 +191,6 @@ cmd_path() {
 cmd_nautilus() {
     local action=${1:-code} target uri
     export REMOTE_DEV_GUI=1
-    load_config
     target=${NAUTILUS_SCRIPT_SELECTED_FILE_PATHS:-}
     target=${target%%$'\n'*}
     if [[ -z $target ]]; then
@@ -184,6 +199,8 @@ cmd_nautilus() {
         target=$(url_decode "${uri#file://}")
     fi
     [[ -d $target ]] || target=$(dirname -- "$target")
+    select_server "$target"
+    load_config
     resolve_local "$target" || die "$R_ERR"
     case $action in
         code) open_code "$R_HOST" "$R_PATH" ;;
@@ -197,6 +214,7 @@ cmd_mount() {
     while (($#)); do
         case $1 in
             -f | --foreground) fg=1 ;;
+            -a | --all) for_each_server mount; return ;;
             *) die "Unknown option: $1" ;;
         esac
         shift
@@ -250,6 +268,11 @@ cmd_autostart() {
 }
 
 cmd_umount() {
+    case ${1:-} in
+        -a | --all) for_each_server umount; return ;;
+        "") ;;
+        *) die "Unknown option: $1" ;;
+    esac
     load_config
     if ! is_mounted; then info "Not mounted: $LOCAL_MOUNT"; return 0; fi
     fuse_umount || { warn "Busy — trying a lazy unmount"; fuse_umount z; }
@@ -267,6 +290,7 @@ PROJECT     : ${PROJECT:-<none: the remote root itself>}
 LABEL       : $LABEL
 VSCODE_PROF : ${VSCODE_PROFILE:-<default profile>}
 MOUNT_OPTS  : ${MOUNT_OPTIONS:-<none>}
+SERVERS     : $(server_names_csv)   (default: $(d=$(default_server_file) && server_field "$d" SSH_HOST || printf none))
 EOF
 }
 
@@ -333,6 +357,7 @@ cmd_speed() {
 }
 
 cmd_status() {
+    [[ ${1:-} != --all ]] || { for_each_server status; return; }
     load_config
     resolve_default
     cmd_config
@@ -351,6 +376,7 @@ cmd_status() {
 }
 
 cmd_doctor() {
+    [[ ${1:-} != --all ]] || { for_each_server doctor; return; }
     load_config
     local bad=0 warns=0 t out rc=0 fm
     pass() { ok "$*"; }
@@ -360,6 +386,10 @@ cmd_doctor() {
     step "Configuration"
     pass "Config: $RDK_CONFIG"
     cmd_config | sed -n '2,7p' | sed 's/^/    /'
+    local nserv
+    nserv=$(server_files | wc -l)
+    if ((nserv > 1)); then info "This report is for '$SSH_HOST' ($nserv servers: $(server_names_csv)). All of them: remote-dev doctor --all"; fi
+    if [[ $RDK_CONFIG == "$RDK_LEGACY_CONFIG" ]]; then note "Configuration is in the old one-server format. Re-run ./install.sh once to upgrade it (then you can add more servers)."; fi
 
     step "Local tools"
     for t in ssh sshfs; do
@@ -488,11 +518,15 @@ access_target() { # [PATH | -r REMOTE_PATH]  → R_HOST / R_PATH (default: the m
             *)  local_path=$1; shift ;;
         esac
     done
+    if [[ -n $local_path ]]; then
+        [[ -d $local_path ]] || local_path=$(dirname -- "$local_path")
+        select_server "$local_path"
+    fi
+    load_config
     if [[ -n $remote ]]; then
         [[ $remote == /* ]] || die "--remote needs an absolute path on the server"
         R_HOST=$SSH_HOST; R_PATH=$remote
     elif [[ -n $local_path ]]; then
-        [[ -d $local_path ]] || local_path=$(dirname -- "$local_path")
         resolve_local "$local_path" || die "$R_ERR"
     else
         resolve_local "$LOCAL_MOUNT" 2>/dev/null || { R_HOST=$SSH_HOST; R_PATH=$REMOTE_ROOT; }
@@ -512,7 +546,6 @@ access_do_probe() { # HOST PATH — fills A_*, or dies with a useful message
 cmd_access() {
     local sub=${1:-status}
     shift || true
-    load_config
     case $sub in
         status) access_status "$@" ;;
         check)  access_check "$@" ;;
@@ -767,7 +800,6 @@ cmd_swap() {
 cmd_guard() {
     local sub=${1:-status} t pa exts vsix tmp names=() targets=("")
     shift || true
-    load_config
     find_real_code || die "VS Code CLI ('code') not found in PATH."
     while (($#)); do
         case $1 in
@@ -777,11 +809,27 @@ cmd_guard() {
         esac
         shift
     done
-    ((${#names[@]})) || { [[ -z $VSCODE_PROFILE ]] || names=("$VSCODE_PROFILE"); }
-    for t in "${names[@]}"; do
-        [[ -n $t ]] || continue
-        if vscode_profile_exists "$t"; then targets+=("$t"); else warn "Skipping '$t': that VS Code profile does not exist."; fi
-    done
+    if ((${#names[@]} == 0)); then
+        if [[ -n $RDK_SERVER_WANT || -n ${REMOTE_DEV_CONFIG:-} ]]; then
+            load_config
+            [[ -z $VSCODE_PROFILE ]] || names=("$VSCODE_PROFILE")
+        else
+            local f vp seen=$'\n'
+            while IFS= read -r f; do
+                vp=$(server_field "$f" VSCODE_PROFILE)
+                if [[ -n $vp && $seen != *$'\n'"$vp"$'\n'* ]]; then
+                    seen+="$vp"$'\n'
+                    names+=("$vp")
+                fi
+            done < <(server_files)
+        fi
+    fi
+    if ((${#names[@]})); then
+        for t in "${names[@]}"; do
+            [[ -n $t ]] || continue
+            if vscode_profile_exists "$t"; then targets+=("$t"); else warn "Skipping '$t': that VS Code profile does not exist."; fi
+        done
+    fi
 
     case $sub in
         status)
@@ -817,8 +865,109 @@ cmd_uninstall() {
     exec "$u" "$@"
 }
 
+# ------------------------------------------------------------- servers ----
+# for_each_server CMD ARGS... — runs the command once per server; fails if any run fails.
+for_each_server() {
+    local f n rc=0 files=()
+    mapfile -t files < <(server_files)
+    ((${#files[@]})) || die "No servers are set up yet — run ./install.sh"
+    for f in "${files[@]}"; do
+        n=$(server_field "$f" SSH_HOST)
+        step "Server $n"
+        REMOTE_DEV_SERVER="" "$SELF" --server "$n" "$@" || rc=1
+    done
+    return "$rc"
+}
+
+cmd_servers() {
+    local f df files=()
+    mapfile -t files < <(server_files)
+    if ((${#files[@]} == 0)); then info "No servers yet. Add one with: $RDK_SHARE/install.sh"; return 1; fi
+    df=$(default_server_file) || df=""
+    printf '  %-22s %-34s %-8s %s\n' SERVER "LOCAL FOLDER" MOUNTED "AT LOGIN"
+    for f in "${files[@]}"; do
+        (
+            RDK_CONFIG=$f RDK_SELECTED=1
+            load_config 2>/dev/null || exit 0
+            mark=" " st=no auto=no
+            [[ $f != "$df" ]] || mark="*"
+            if is_mounted; then if mount_healthy; then st=yes; else st=STALE; fi; fi
+            if autostart_enabled; then auto=yes; fi
+            printf '%s %-22s %-34s %-8s %s\n' "$mark" "$SSH_HOST" "${LOCAL_MOUNT/#"$HOME"/\~}" "$st" "$auto"
+        ) || true
+    done
+    echo
+    info "* = default: used when you are not inside a server folder and give no --server. Change it: remote-dev default NAME"
+    info "Add a server: $RDK_SHARE/install.sh (type a new SSH alias)   |   remove one: remote-dev forget NAME"
+}
+
+cmd_default() {
+    local f n
+    if (($# == 0)); then
+        if f=$(default_server_file); then printf '%s\n' "$(server_field "$f" SSH_HOST)"; return 0; fi
+        info "No default server. Servers: $(server_names_csv). Set one with: remote-dev default NAME"
+        return 1
+    fi
+    (($# == 1)) || die "usage: remote-dev default [NAME]"
+    f=$(find_server "$1") || die "No server called '$1'. Servers: $(server_names_csv)"
+    [[ $f == "$RDK_SERVERS_DIR"/* ]] || die "The configuration is in the old one-server format. Re-run ./install.sh once to upgrade it."
+    n=$(server_field "$f" SSH_HOST)
+    set_default_server "$n"
+    ok "Default server: $n (used when you are not inside a server folder and give no --server)"
+}
+
+cmd_forget() {
+    local name="" yes=$ASSUME_YES reply kind p id
+    while (($#)); do
+        case $1 in
+            --yes | -y) yes=1 ;;
+            --dry-run)  DRY_RUN=1 ;;
+            -*)         die "Unknown option: $1" ;;
+            *)          [[ -z $name ]] || die "One server at a time"; name=$1 ;;
+        esac
+        shift
+    done
+    [[ -n $name ]] || die "usage: remote-dev forget NAME [--yes]   (names: remote-dev servers)"
+    RDK_SERVER_WANT=$name
+    load_config
+    echo
+    printf '%s\n' "About to remove the server '$SSH_HOST' from this machine:"
+    printf '  %s\n' "login mount $RDK_MOUNT_UNIT (stopped and deleted), the mount at $LOCAL_MOUNT" \
+        "its launchers '$LABEL Terminal' / '$LABEL VS Code'" "its config $RDK_CONFIG"
+    printf '%s\n' "Kept: the SSH alias in ~/.ssh/config, your keys, and every file on the server."
+    if [[ $DRY_RUN != 1 && $yes != 1 ]]; then
+        is_tty || die "Confirmation needed: run this in a terminal, or pass --yes."
+        read -r -p "Proceed? [y/N] " reply || reply=""
+        [[ $reply =~ ^[Yy] ]] || { info "Cancelled."; return 1; }
+    fi
+    autostart_off
+    if is_mounted; then fuse_umount || fuse_umount z || warn "Could not unmount $LOCAL_MOUNT — close what uses it, then: fusermount3 -u $LOCAL_MOUNT"; fi
+    for kind in terminal code; do
+        p=$(server_launcher "$SSH_HOST" "$kind")
+        if is_managed "$p"; then run rm -f -- "$p"; fi
+        if [[ $RDK_CONFIG == "$RDK_LEGACY_CONFIG" ]]; then
+            p="$RDK_APPS_DIR/remote-dev-$kind.desktop"
+            if is_managed "$p"; then run rm -f -- "$p"; fi
+        fi
+    done
+    command -v update-desktop-database >/dev/null 2>&1 && run update-desktop-database "$RDK_APPS_DIR" 2>/dev/null || true
+    run rm -f -- "$RDK_CONFIG"
+    id=$(server_id "$SSH_HOST")
+    if [[ -f $RDK_DEFAULT_FILE && "$(head -n1 -- "$RDK_DEFAULT_FILE")" == "$id" ]]; then run rm -f -- "$RDK_DEFAULT_FILE"; fi
+    [[ $DRY_RUN == 1 ]] && { info "Dry run — nothing was changed."; return 0; }
+    ok "Removed the server '$SSH_HOST' from this machine. Servers left: $(server_names_csv | sed 's/^$/none/')"
+}
+
 # ---------------------------------------------------------------- main ----
 main() {
+    # Global option: which server (before the command).
+    while (($#)); do
+        case $1 in
+            -s | --server) [[ $# -ge 2 ]] || die "$1 needs a server name"; RDK_SERVER_WANT=$2; shift 2 ;;
+            --server=*)    RDK_SERVER_WANT=${1#--server=}; shift ;;
+            *) break ;;
+        esac
+    done
     local cmd=${1:-help}
     shift || true
     case $cmd in
@@ -839,7 +988,10 @@ main() {
         speed)                    cmd_speed "$@" ;;
         swap)                     cmd_swap "$@" ;;
         autostart)                cmd_autostart "$@" ;;
-        access)                  cmd_access "$@" ;;
+        access)                   cmd_access "$@" ;;
+        servers | list)           cmd_servers "$@" ;;
+        default)                  cmd_default "$@" ;;
+        forget)                   cmd_forget "$@" ;;
         uninstall)                cmd_uninstall "$@" ;;
         *)                        fail "Unknown command: $cmd"; usage >&2; exit 2 ;;
     esac

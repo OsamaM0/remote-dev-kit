@@ -9,7 +9,7 @@ SRC_DIR=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source=lib/common.sh
 source "$SRC_DIR/lib/common.sh"
 
-INSTALL_DEPS=0 NO_VSCODE=0 NO_MOUNT=0 AUTOSTART=0 MIGRATE=0 FORCE=0 SETUP_KEY=0 NO_SHIM=0 NO_GUARD=0 GRANT_ACCESS=0 NO_MUX=0 ADD_SWAP=0 SWAP_SIZE=4G NO_AUTOSTART=0
+INSTALL_DEPS=0 NO_VSCODE=0 NO_MOUNT=0 AUTOSTART=0 MIGRATE=0 FORCE=0 SETUP_KEY=0 NO_SHIM=0 NO_GUARD=0 GRANT_ACCESS=0 NO_MUX=0 ADD_SWAP=0 SWAP_SIZE=4G NO_AUTOSTART=0 SET_DEFAULT=0
 # Option variables are deliberately left UNSET until a flag or a prompt sets them (see ask()):
 #   SSH_HOST SSH_HOSTNAME SSH_USER SSH_PORT SSH_KEY REMOTE_ROOT LOCAL_MOUNT PROJECT LABEL MOUNT_OPTIONS
 
@@ -18,6 +18,7 @@ usage() {
 remote-dev-kit installer
 
 Usage: ./install.sh [options]        (run with no options for an interactive wizard)
+Re-run with a new --host alias to add another server alongside existing ones.
 
 Connection
   --host ALIAS          SSH host alias to use: an existing ~/.ssh/config entry, or the one to create
@@ -35,6 +36,7 @@ Layout
   --mount-options OPTS  extra sshfs -o options
   --vscode-profile NAME VS Code profile to use for remote windows and for the guard (must already exist;
                         default: VS Code's default profile)
+  --default             make this server the default (used outside any server folder when --server is omitted)
 
 Behaviour
   --install-deps        apt-get install missing packages (openssh-client, sshfs, fuse3, zenity)
@@ -82,6 +84,7 @@ while (($#)); do
         --label)         LABEL=${2:?--label needs a value};              shift 2 ;;
         --mount-options) MOUNT_OPTIONS=${2-};                            shift 2 ;;
         --vscode-profile) VSCODE_PROFILE=${2-};                          shift 2 ;;
+        --default)       SET_DEFAULT=1;    shift ;;
         --install-deps)  INSTALL_DEPS=1;   shift ;;
         --no-vscode)     NO_VSCODE=1;      shift ;;
         --no-code-shim)  NO_SHIM=1;        shift ;;
@@ -162,10 +165,11 @@ step_deps() {
 step_ssh() {
     step "2/9  SSH connection"
     if [[ -z "${SSH_HOST+x}" ]]; then
-        local hosts
+        local hosts existing
         hosts=$(ssh_config_hosts | awk '!seen[$0]++' | paste -sd' ' - || true)
         [[ -z $hosts ]] || info "Hosts already in ~/.ssh/config: $hosts"
-        [[ -z ${DEF_SSH_HOST:-} ]] || info "This machine is currently set up for '$DEF_SSH_HOST'. Type that alias to update it, or a different one to switch to another server."
+        existing=$(server_names_csv)
+        [[ -z $existing ]] || info "Servers already set up here: $existing. Type an existing alias to update it, or a new one to add another server."
     fi
     # Interactive: no default, so Enter can never silently pick the previous server.
     local def_host=${DEF_SSH_HOST:-}
@@ -225,13 +229,21 @@ step_layout() {
     step "3/9  Layout"
     # Saved answers belong to the server they were given for. A different server starts from generic
     # defaults, named after its alias, so nothing from the previous server leaks into it.
-    local up=${SSH_HOST^^}
-    if [[ -n ${DEF_SSH_HOST:-} && $DEF_SSH_HOST != "$SSH_HOST" ]]; then
-        warn "Switching from '$DEF_SSH_HOST' to '$SSH_HOST': the application-menu launchers and the default project now use the new server (remote-dev manages one server at a time). The old SSH alias is untouched."
-        if [[ -n ${DEF_LOCAL_MOUNT:-} ]] && findmnt -rn -M "$DEF_LOCAL_MOUNT" >/dev/null 2>&1; then
-            info "The old mount ${DEF_LOCAL_MOUNT} is still mounted; remove it with: fusermount3 -u ${DEF_LOCAL_MOUNT}"
-        fi
-        unset DEF_REMOTE_ROOT DEF_LOCAL_MOUNT DEF_PROJECT DEF_LABEL DEF_MOUNT_OPTIONS
+    local up=${SSH_HOST^^} match=""
+    unset DEF_REMOTE_ROOT DEF_LOCAL_MOUNT DEF_PROJECT DEF_LABEL DEF_MOUNT_OPTIONS
+    if [[ -n ${REMOTE_DEV_CONFIG:-} && -f $REMOTE_DEV_CONFIG ]] && [[ $(server_field "$REMOTE_DEV_CONFIG" SSH_HOST) == "$SSH_HOST" ]]; then
+        match=$REMOTE_DEV_CONFIG
+    elif [[ -f $(server_conf_path "$SSH_HOST") ]]; then
+        match=$(server_conf_path "$SSH_HOST")
+    elif [[ -f $RDK_LEGACY_CONFIG ]] && [[ $(server_field "$RDK_LEGACY_CONFIG" SSH_HOST) == "$SSH_HOST" ]]; then
+        match=$RDK_LEGACY_CONFIG
+    fi
+    if [[ -n $match ]]; then
+        read_config "$match" DEF_
+    else
+        local other
+        other=$(server_names_csv)
+        [[ -z $other ]] || info "Adding '$SSH_HOST' alongside: $other. Each server gets its own folder, launchers and login mount."
     fi
     ask REMOTE_ROOT "Remote folder to expose locally" "${DEF_REMOTE_ROOT:-${REMOTE_HOME:-/home/${SSH_USER:-user}}}"
     ask LOCAL_MOUNT "Local mount point" "${DEF_LOCAL_MOUNT:-$HOME/$up}"
@@ -252,6 +264,15 @@ step_layout() {
     PROJECT=${PROJECT#/}
     PROJECT=${PROJECT%/}
     validate_config || die "Fix the values above and run again."
+    local f other_host other_mnt
+    while IFS= read -r f; do
+        other_host=$(server_field "$f" SSH_HOST)
+        [[ $other_host == "$SSH_HOST" ]] && continue
+        other_mnt=$(realpath -m -s -- "$(server_field "$f" LOCAL_MOUNT)")
+        if [[ $other_mnt == "$LOCAL_MOUNT" ]]; then
+            die "Local mount point '$LOCAL_MOUNT' is already used by server '$other_host'. Pick a different --local-mount."
+        fi
+    done < <(server_files)
     if [[ -n $VSCODE_PROFILE ]] && find_real_code && ! vscode_profile_exists "$VSCODE_PROFILE"; then
         die "VS Code profile '$VSCODE_PROFILE' does not exist. Existing profiles: $(vscode_profiles | paste -sd, -). (Profiles are created inside VS Code: gear icon → Profiles.)"
     fi
@@ -269,8 +290,70 @@ step_layout() {
     info "$SSH_HOST:$REMOTE_ROOT  →  $LOCAL_MOUNT   (default project: ${PROJECT:-<root>})"
 }
 
+write_server_launchers() {
+    local host=$1 label=$2 p
+    p=$(server_launcher "$host" terminal)
+    if claim "$p"; then desktop_entry "$label Terminal" "Terminal on $host in the default project" "--server $host term" "utilities-terminal" | write_file "$p" 644; fi
+    p=$(server_launcher "$host" code)
+    if claim "$p"; then desktop_entry "$label VS Code" "VS Code on $host in the default project" "--server $host code" "applications-development" | write_file "$p" 644; fi
+}
+
+migrate_legacy_layout() {
+    [[ -z ${REMOTE_DEV_CONFIG:-} && -f $RDK_LEGACY_CONFIG ]] || return 0
+    local LEG_SSH_HOST="" LEG_REMOTE_ROOT="" LEG_LOCAL_MOUNT="" LEG_PROJECT="" LEG_LABEL="Remote Dev" LEG_MOUNT_OPTIONS="" LEG_VSCODE_PROFILE=""
+    local leg_conf p leg_unit="$RDK_SYSTEMD_DIR/remote-dev-mount.service" leg_enabled=0
+    read_config "$RDK_LEGACY_CONFIG" LEG_
+    [[ -n $LEG_SSH_HOST ]] || return 0
+    leg_conf=$(server_conf_path "$LEG_SSH_HOST")
+    run mkdir -p -- "$RDK_SERVERS_DIR"
+    if [[ ! -e $leg_conf ]]; then
+        run mv -f -- "$RDK_LEGACY_CONFIG" "$leg_conf"
+    else
+        run rm -f -- "$RDK_LEGACY_CONFIG"
+    fi
+    if [[ ! -f $RDK_DEFAULT_FILE ]]; then
+        set_default_server "$LEG_SSH_HOST"
+    fi
+    for p in "$RDK_APPS_DIR/remote-dev-terminal.desktop" "$RDK_APPS_DIR/remote-dev-code.desktop"; do
+        if is_managed "$p"; then run rm -f -- "$p"; fi
+    done
+    if [[ $LEG_SSH_HOST != "$SSH_HOST" ]]; then
+        write_server_launchers "$LEG_SSH_HOST" "$LEG_LABEL"
+        command -v update-desktop-database >/dev/null 2>&1 && run update-desktop-database "$RDK_APPS_DIR" 2>/dev/null || true
+    fi
+    if [[ -f $leg_unit ]] && is_managed "$leg_unit"; then
+        if autostart_available && systemctl --user is-enabled remote-dev-mount.service >/dev/null 2>&1; then
+            leg_enabled=1
+        fi
+        if autostart_available; then
+            run systemctl --user disable --now remote-dev-mount.service 2>/dev/null || true
+        fi
+        run rm -f -- "$leg_unit"
+        autostart_available && run systemctl --user daemon-reload 2>/dev/null || true
+        if ((leg_enabled)) && [[ $LEG_SSH_HOST != "$SSH_HOST" ]]; then
+            (
+                SSH_HOST=$LEG_SSH_HOST
+                RDK_CONFIG=$leg_conf
+                RDK_MOUNT_UNIT="remote-dev-mount-$(server_id "$LEG_SSH_HOST").service"
+                autostart_on
+            ) || true
+        fi
+    fi
+    ok "Upgraded configuration for '$LEG_SSH_HOST' to the multi-server layout"
+}
+
 step_config() {
     step "4/9  Writing configuration"
+    local cur_def=""
+    if [[ -z ${REMOTE_DEV_CONFIG:-} ]]; then
+        migrate_legacy_layout
+        cur_def=$(default_server_file 2>/dev/null) || cur_def=""
+        RDK_CONFIG=$(server_conf_path "$SSH_HOST")
+    else
+        RDK_CONFIG=$REMOTE_DEV_CONFIG
+    fi
+    RDK_SELECTED=1
+    RDK_MOUNT_UNIT=$(mount_unit_name)
     write_file "$RDK_CONFIG" 600 <<EOF
 # remote-dev-kit configuration — safe to edit by hand. Re-run ./install.sh to regenerate launchers after changing LABEL.
 SSH_HOST="$SSH_HOST"
@@ -282,6 +365,20 @@ MOUNT_OPTIONS="$MOUNT_OPTIONS"
 VSCODE_PROFILE="$VSCODE_PROFILE"
 EOF
     ok "Config: $RDK_CONFIG"
+    if [[ -z ${REMOTE_DEV_CONFIG:-} ]]; then
+        if [[ $SET_DEFAULT == 1 ]]; then
+            set_default_server "$SSH_HOST"
+        elif [[ -n $cur_def ]]; then
+            local def_name
+            def_name=$(server_field "$cur_def" SSH_HOST)
+            [[ -f $RDK_DEFAULT_FILE ]] || set_default_server "$def_name"
+            if [[ $def_name != "$SSH_HOST" ]]; then
+                info "Default server stays '$def_name'. Switch with: remote-dev default $SSH_HOST"
+            fi
+        elif (($(server_files | wc -l) == 1)); then
+            set_default_server "$SSH_HOST"
+        fi
+    fi
 }
 
 step_files() {
@@ -345,11 +442,7 @@ EOF
 
 step_launchers() {
     step "6/9  Launchers and right-click actions"
-    local p
-    p="$RDK_APPS_DIR/remote-dev-terminal.desktop"
-    if claim "$p"; then desktop_entry "$LABEL Terminal" "Terminal on $SSH_HOST in the default project" "term" "utilities-terminal" | write_file "$p" 644; fi
-    p="$RDK_APPS_DIR/remote-dev-code.desktop"
-    if claim "$p"; then desktop_entry "$LABEL VS Code" "VS Code on $SSH_HOST in the default project" "code" "applications-development" | write_file "$p" 644; fi
+    write_server_launchers "$SSH_HOST" "$LABEL"
     nautilus_script "Open in VS Code (Remote)" code
     nautilus_script "Open Remote Terminal Here" term
     command -v update-desktop-database >/dev/null 2>&1 && run update-desktop-database "$RDK_APPS_DIR" 2>/dev/null || true
@@ -444,27 +537,38 @@ step_mount() {
         fi
     else
         [[ $NO_AUTOSTART != 1 ]] || info "Not mounted at login (--no-autostart): after a restart run: remote-dev mount"
-        run "$RDK_BIN_DIR/remote-dev" mount
+        run "$RDK_BIN_DIR/remote-dev" --server "$SSH_HOST" mount
+    fi
+}
+
+server_cli_prefix() {
+    local df=""
+    df=$(default_server_file 2>/dev/null) || df=""
+    if [[ -n $df && $(server_field "$df" SSH_HOST) == "$SSH_HOST" ]]; then
+        printf 'remote-dev'
+    else
+        printf 'remote-dev --server %s' "$SSH_HOST"
     fi
 }
 
 step_access() {
     step "Write access on the server"
     if [[ $DRY_RUN == 1 ]]; then info "(not checked in a dry run)"; return 0; fi
-    local rc=0 where=${LOCAL_MOUNT/#"$HOME"/\~}
-    "$RDK_BIN_DIR/remote-dev" access check >/dev/null 2>&1 || rc=$?
+    local rc=0 where=${LOCAL_MOUNT/#"$HOME"/\~} cli
+    cli=$(server_cli_prefix)
+    "$RDK_BIN_DIR/remote-dev" --server "$SSH_HOST" access check >/dev/null 2>&1 || rc=$?
     case $rc in
         0) ok "The SSH user can write in '$REMOTE_ROOT': you can create folders and clone repositories in $where"; return 0 ;;
         1) ;;
-        *) info "Could not check write access (run: remote-dev access status)"; return 0 ;;
+        *) info "Could not check write access (run: $cli access status)"; return 0 ;;
     esac
     warn "The SSH user cannot write in '$REMOTE_ROOT', so creating folders or cloning repositories directly in $where fails with 'Permission denied'. (sudo on THIS machine cannot help: sshfs acts as the SSH user on the server.)"
     if want GRANT_ACCESS "Make '$REMOTE_ROOT' yours on the server now? (uses sudo there; you type its password)" n; then
         local gargs=()
         [[ $ASSUME_YES != 1 ]] || gargs+=(--yes)   # --yes together with --grant-access is consent; sudo still asks for its password
-        "$RDK_BIN_DIR/remote-dev" access grant "${gargs[@]}" || warn "Not changed. Try again later: remote-dev access grant"
+        "$RDK_BIN_DIR/remote-dev" --server "$SSH_HOST" access grant "${gargs[@]}" || warn "Not changed. Try again later: $cli access grant"
     else
-        info "Later:  remote-dev access grant      (or re-run ./install.sh --grant-access).   Undo: remote-dev access revoke"
+        info "Later:  $cli access grant      (or re-run ./install.sh --grant-access).   Undo: $cli access revoke"
     fi
 }
 
@@ -472,20 +576,21 @@ step_swap() {
     step "Server memory (swap)"
     if [[ $DRY_RUN == 1 ]]; then info "(not checked in a dry run)"; return 0; fi
     swap_size_mb "$SWAP_SIZE" >/dev/null || die "Invalid --swap-size '$SWAP_SIZE': use a number with M or G, between 256M and 64G."
-    local rc=0
-    "$RDK_BIN_DIR/remote-dev" swap check >/dev/null 2>&1 || rc=$?
+    local rc=0 cli
+    cli=$(server_cli_prefix)
+    "$RDK_BIN_DIR/remote-dev" --server "$SSH_HOST" swap check >/dev/null 2>&1 || rc=$?
     case $rc in
         0) ok "The server has enough free memory or already has swap"; return 0 ;;
         1) ;;
-        *) info "Could not check the server's memory (run: remote-dev swap status)"; return 0 ;;
+        *) info "Could not check the server's memory (run: $cli swap status)"; return 0 ;;
     esac
     warn "The server is short of memory and has NO swap: a second VS Code window can get the first one killed (SIGKILL by the kernel)."
     if want ADD_SWAP "Add a $SWAP_SIZE swap file on the server now? (uses sudo there; you type its password)" n; then
         local sargs=(--size "$SWAP_SIZE")
         [[ $ASSUME_YES != 1 ]] || sargs+=(--yes)   # --yes together with --add-swap is consent; sudo still asks for its password
-        "$RDK_BIN_DIR/remote-dev" swap add "${sargs[@]}" || warn "Not added. Try again later: remote-dev swap add"
+        "$RDK_BIN_DIR/remote-dev" --server "$SSH_HOST" swap add "${sargs[@]}" || warn "Not added. Try again later: $cli swap add"
     else
-        info "Later:  remote-dev swap add      (or re-run ./install.sh --add-swap).   Undo: remote-dev swap remove"
+        info "Later:  $cli swap add      (or re-run ./install.sh --add-swap).   Undo: $cli swap remove"
     fi
 }
 
@@ -495,7 +600,7 @@ summary() {
         info "Dry run — nothing was changed."
         return 0
     fi
-    "$RDK_BIN_DIR/remote-dev" doctor || true
+    "$RDK_BIN_DIR/remote-dev" --server "$SSH_HOST" doctor || true
     cat <<EOF
 
 Next steps
@@ -504,6 +609,7 @@ Next steps
   • From any terminal:  remote-dev code   |   remote-dev term   |   remote-dev run -- docker ps
   • Inside VS Code the bottom-left corner must say "SSH: $SSH_HOST" — then Ctrl+Shift+\` is a server terminal.
     (After install, close VS Code windows that show your local hostname and reopen the folder.)
+  • Multiple servers?   remote-dev servers   |   add another: ./install.sh (with a new SSH alias)
   • Something odd?     remote-dev doctor
 EOF
 }
@@ -511,8 +617,13 @@ EOF
 main() {
     printf '%s%s %s%s\n' "$C_BLD" "$RDK_NAME" "$RDK_VERSION" "$C_RST"
     [[ $DRY_RUN != 1 ]] || info "DRY RUN — nothing will be changed."
-    # Defaults come from a previous install, so re-running never loses your choices.
-    [[ ! -f $RDK_CONFIG ]] || read_config "$RDK_CONFIG" DEF_
+    # Defaults come from the default server (if any), so re-running with no --host updates it.
+    local def_file=""
+    def_file=$(default_server_file 2>/dev/null) || def_file=""
+    if [[ -n $def_file && -f $def_file ]]; then
+        DEF_SSH_HOST=$(server_field "$def_file" SSH_HOST)
+        DEF_VSCODE_PROFILE=$(server_field "$def_file" VSCODE_PROFILE)
+    fi
     step_deps
     step_ssh
     step_layout

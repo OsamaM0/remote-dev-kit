@@ -4,7 +4,7 @@
 # Sourced by install.sh, uninstall.sh and bin/remote-dev. Never executed directly.
 
 RDK_NAME="remote-dev-kit"
-RDK_VERSION="1.2.1"
+RDK_VERSION="1.3.0"
 RDK_MARK="X-Managed-By=remote-dev-kit"   # written into every file we create, so we only ever touch our own files
 RDK_EXT="ms-vscode-remote.remote-ssh"
 
@@ -12,7 +12,11 @@ _xdg_config="${XDG_CONFIG_HOME:-$HOME/.config}"
 _xdg_data="${XDG_DATA_HOME:-$HOME/.local/share}"
 
 RDK_CONFIG_DIR="$_xdg_config/$RDK_NAME"
-RDK_CONFIG="${REMOTE_DEV_CONFIG:-$RDK_CONFIG_DIR/config}"
+RDK_SERVERS_DIR="$RDK_CONFIG_DIR/servers"        # one file per server: servers/<alias>.conf
+RDK_DEFAULT_FILE="$RDK_CONFIG_DIR/default"        # name of the server used when nothing else decides
+RDK_LEGACY_CONFIG="$RDK_CONFIG_DIR/config"        # 1.2 and earlier: the one and only server
+# The file of the server in use. Set by select_server (or REMOTE_DEV_CONFIG = always this one file).
+RDK_CONFIG="${REMOTE_DEV_CONFIG:-}"
 RDK_SHARE="$_xdg_data/$RDK_NAME"
 RDK_BIN_DIR="$HOME/.local/bin"
 RDK_APPS_DIR="$_xdg_data/applications"
@@ -161,11 +165,140 @@ validate_config() {
 }
 
 load_config() {
+    select_server "$PWD"
     [[ -f $RDK_CONFIG ]] || die "No configuration found at $RDK_CONFIG — run ./install.sh first."
     reset_config
     read_config "$RDK_CONFIG"
     validate_config || die "Invalid configuration in $RDK_CONFIG"
     LOCAL_MOUNT=$(realpath -m -s -- "$LOCAL_MOUNT")
+    RDK_MOUNT_UNIT=$(mount_unit_name)
+}
+
+# --------------------------------------------------------------- servers ----
+# Every server has its own file in servers/, its own mount point, login service and launchers.
+# Which one a command uses: --server NAME, else the server whose mount holds the folder you are in
+# (or the folder you pass), else the default server.
+
+# server_id NAME — the server name (SSH alias) in a form that is safe in file and unit names.
+server_id() { printf '%s' "${1//[^A-Za-z0-9._-]/_}"; }
+
+server_conf_path() { printf '%s/%s.conf' "$RDK_SERVERS_DIR" "$(server_id "$1")"; }
+
+# server_launcher NAME terminal|code — the application-menu entry of that server.
+server_launcher() { printf '%s/remote-dev-%s-%s.desktop' "$RDK_APPS_DIR" "$(server_id "$1")" "$2"; }
+
+# The login-mount unit of the loaded server (the 1.2 single-server file keeps its old unit name).
+mount_unit_name() {
+    if [[ $RDK_CONFIG == "$RDK_LEGACY_CONFIG" ]]; then printf 'remote-dev-mount.service'
+    else printf 'remote-dev-mount-%s.service' "$(server_id "$SSH_HOST")"; fi
+}
+
+# server_files — the config file of every server, one per line.
+server_files() {
+    if [[ -n ${REMOTE_DEV_CONFIG:-} ]]; then
+        [[ ! -f $REMOTE_DEV_CONFIG ]] || printf '%s\n' "$REMOTE_DEV_CONFIG"
+        return 0
+    fi
+    local f found=0
+    for f in "$RDK_SERVERS_DIR"/*.conf; do
+        [[ -f $f ]] || continue
+        printf '%s\n' "$f"
+        found=1
+    done
+    # Not migrated yet (set up with 1.2 or earlier): the old single file is the one server.
+    if ((!found)) && [[ -f $RDK_LEGACY_CONFIG ]]; then printf '%s\n' "$RDK_LEGACY_CONFIG"; fi
+    return 0
+}
+
+# server_field FILE KEY — one value from a server file, without touching the loaded config.
+server_field() {
+    local _SF_SSH_HOST="" _SF_REMOTE_ROOT="" _SF_LOCAL_MOUNT="" _SF_PROJECT="" _SF_LABEL="" _SF_MOUNT_OPTIONS="" _SF_VSCODE_PROFILE=""
+    read_config "$1" _SF_
+    local v="_SF_$2"
+    printf '%s' "${!v-}"
+}
+
+server_names_csv() {
+    local f out=""
+    while IFS= read -r f; do out+="${out:+, }$(server_field "$f" SSH_HOST)"; done < <(server_files)
+    printf '%s' "$out"
+}
+
+# default_server_file — the default server's file: the one named in $RDK_DEFAULT_FILE, or the only one.
+default_server_file() {
+    local id f all=()
+    if [[ -z ${REMOTE_DEV_CONFIG:-} && -f $RDK_DEFAULT_FILE ]]; then
+        id=$(head -n1 -- "$RDK_DEFAULT_FILE" 2>/dev/null || true)
+        f="$RDK_SERVERS_DIR/$id.conf"
+        if [[ -n $id && -f $f ]]; then printf '%s\n' "$f"; return 0; fi
+    fi
+    mapfile -t all < <(server_files)
+    if ((${#all[@]} == 1)); then printf '%s\n' "${all[0]}"; return 0; fi
+    return 1
+}
+
+# set_default_server NAME
+set_default_server() { printf '%s\n' "$(server_id "$1")" | write_file "$RDK_DEFAULT_FILE" 644; }
+
+# find_server NAME — the file of the server with that alias (exact), or a unique case-insensitive alias/label match.
+find_server() {
+    local want=$1 f n l hits=()
+    while IFS= read -r f; do
+        n=$(server_field "$f" SSH_HOST)
+        if [[ $n == "$want" ]]; then printf '%s\n' "$f"; return 0; fi
+        l=$(server_field "$f" LABEL)
+        if [[ ${n,,} == "${want,,}" || ${l,,} == "${want,,}" ]]; then hits+=("$f"); fi
+    done < <(server_files)
+    if ((${#hits[@]} == 1)); then printf '%s\n' "${hits[0]}"; return 0; fi
+    return 1
+}
+
+# server_for_path PATH — the file of the server whose mount point holds PATH (the deepest one wins).
+# Only the PARENT of each mount point is resolved, so a dead mount of another server cannot hang this.
+server_for_path() {
+    local lex real f m mr c best="" bestlen=-1
+    lex=$(realpath -m -s -- "$1")
+    real=$(realpath -m -- "$1" 2>/dev/null || printf '%s' "$lex")
+    while IFS= read -r f; do
+        m=$(server_field "$f" LOCAL_MOUNT)
+        [[ -n $m ]] || continue
+        m=$(realpath -m -s -- "$m")
+        mr="$(realpath -m -- "$(dirname -- "$m")")/$(basename -- "$m")"
+        for c in "$m" "$mr"; do
+            if [[ $lex == "$c" || $lex == "$c"/* || $real == "$c" || $real == "$c"/* ]] && ((${#c} > bestlen)); then
+                best=$f
+                bestlen=${#c}
+            fi
+        done
+    done < <(server_files)
+    [[ -z $best ]] || printf '%s\n' "$best"
+}
+
+RDK_SELECTED=0
+RDK_SERVER_WANT="${REMOTE_DEV_SERVER:-}"
+RDK_MOUNT_UNIT="remote-dev-mount.service"
+
+# select_server [HINT_PATH] — points RDK_CONFIG at the server to use (once per run):
+# --server / REMOTE_DEV_SERVER, else REMOTE_DEV_CONFIG, else the server whose mount holds HINT_PATH, else the default.
+select_server() {
+    ((RDK_SELECTED)) && return 0
+    local f="" names
+    if [[ -n $RDK_SERVER_WANT ]]; then
+        f=$(find_server "$RDK_SERVER_WANT") ||
+            die "No server called '$RDK_SERVER_WANT'. Servers: $(server_names_csv)$([[ -n $(server_files) ]] || printf 'none'). Add one with: ./install.sh"
+    elif [[ -n ${REMOTE_DEV_CONFIG:-} ]]; then
+        f=$REMOTE_DEV_CONFIG
+    else
+        [[ -z ${1:-} ]] || f=$(server_for_path "$1")
+        [[ -n $f ]] || f=$(default_server_file) || f=""
+    fi
+    if [[ -z $f ]]; then
+        names=$(server_names_csv)
+        [[ -n $names ]] || die "No configuration found in $RDK_CONFIG_DIR — run ./install.sh first."
+        die "Several servers are set up ($names) and none is the default. Run this inside one of their folders, pick one with: remote-dev --server NAME …, or set a default: remote-dev default NAME"
+    fi
+    RDK_CONFIG=$f
+    RDK_SELECTED=1
 }
 
 # ----------------------------------------------------------------- mount ----
@@ -201,7 +334,7 @@ fuse_umount() {
 # ------------------------------------------- mount again at every login ----
 # A sshfs mount is gone after a restart. This systemd USER service puts it back at login (and retries
 # until the network and the server answer), so the folder and its Files entry are there again.
-RDK_MOUNT_UNIT="remote-dev-mount.service"
+# (RDK_MOUNT_UNIT is per server: remote-dev-mount-<alias>.service, set by load_config.)
 
 autostart_unit_text() {
     cat <<EOF
@@ -217,6 +350,7 @@ Type=simple
 Environment="REMOTE_DEV_CONFIG=$RDK_CONFIG"
 ExecStart=$RDK_BIN_DIR/remote-dev mount --foreground
 ExecStop=$RDK_BIN_DIR/remote-dev umount
+TimeoutStopSec=10
 Restart=on-failure
 RestartSec=10
 
@@ -267,8 +401,22 @@ resolve_local() {
         fi
         if [[ $cand == "$mnt" || $cand == "$mnt"/* ]]; then found=1; break; fi
     done
-    if ((!found)); then R_ERR="'$1' is outside the mount point $LOCAL_MOUNT"; return 1; fi
-    if ! is_mounted; then R_ERR="$LOCAL_MOUNT is not mounted — run: remote-dev mount"; return 1; fi
+    if ((!found)); then
+        local all f
+        all=$(while IFS= read -r f; do realpath -m -s -- "$(server_field "$f" LOCAL_MOUNT)"; done < <(server_files) | paste -sd, - | sed 's/,/, /g')
+        if [[ -z $RDK_SERVER_WANT && $all == *,* ]]; then R_ERR="'$1' is outside the mount points of your servers ($all)"
+        else R_ERR="'$1' is outside the mount point $LOCAL_MOUNT"; fi
+        return 1
+    fi
+    if ! is_mounted; then
+        local mcmd="remote-dev mount" df=""
+        if (($(server_files | wc -l) > 1)); then
+            df=$(default_server_file 2>/dev/null) || df=""
+            [[ $RDK_CONFIG == "$df" ]] || mcmd="remote-dev --server $SSH_HOST mount"
+        fi
+        R_ERR="$LOCAL_MOUNT is not mounted — run: $mcmd"
+        return 1
+    fi
     if [[ $MNT_SOURCE != *:/* ]]; then R_ERR="Cannot read the remote path from the mount source '$MNT_SOURCE'"; return 1; fi
     local root=${MNT_SOURCE#*:}
     R_HOST=${MNT_SOURCE%%:*}

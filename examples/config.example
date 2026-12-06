@@ -1,5 +1,5 @@
 # remote-dev-kit configuration
-# Location: ~/.config/remote-dev-kit/config   (override with REMOTE_DEV_CONFIG=/path/to/file)
+# Location: ~/.config/remote-dev-kit/servers/<alias>.conf   (override with REMOTE_DEV_CONFIG=/path/to/file)
 #
 # Plain KEY="value" lines. The file is parsed, never executed.
 # After changing LABEL, re-run ./install.sh to regenerate the launchers.
