@@ -104,6 +104,7 @@ for p in "$RDK_APPS_DIR"/remote-dev-*-terminal.desktop "$RDK_APPS_DIR"/remote-de
     remove_managed "$p"
 done
 remove_managed "$RDK_NAUTILUS_DIR/Open in VS Code (Remote)"
+remove_managed "$RDK_NAUTILUS_DIR/Open in Antigravity (Remote)"
 remove_managed "$RDK_NAUTILUS_DIR/Open Remote Terminal Here"
 command -v update-desktop-database >/dev/null 2>&1 && run update-desktop-database "$RDK_APPS_DIR" 2>/dev/null || true
 

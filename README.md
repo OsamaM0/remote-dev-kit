@@ -14,6 +14,8 @@
 - Right-click a folder → **Scripts** → **Open in VS Code (Remote)** to open that folder on the server.
 - Run project commands on the server from the integrated terminal in a VS Code window marked `SSH: <host>`.
 
+To use Antigravity IDE, set up Remote SSH in the IDE. The launcher supports the `antigravity-ide` command and the `antigravity-ide-snap` package. Right-click a folder in the server mount and choose **Scripts → Open in Antigravity (Remote)**.
+
 VS Code installs its server component on the first Remote-SSH connection.
 
 ## Install
@@ -51,7 +53,7 @@ If the alias is new, it also asks:
 
 | Question | What to answer |
 |---|---|
-| `Remote folder to expose locally` | The server folder you want in Files, e.g. `/srv`. Enter = the user's home folder. |
+| `Remote folder to expose locally` | The server folder you want in Files, e.g. `/srv`. Enter = `/srv`. |
 | `Local mount point` | Enter. It is `~/` plus the alias in capitals, e.g. `~/MY-SERVER`. Must be empty. |
 | `Default project` | A folder inside the one above to open from the application menu, e.g. `myapp`. Enter = the folder itself. |
 | `Name used in launcher titles` | Enter. It becomes "MY-SERVER Terminal" and "MY-SERVER VS Code" in the application menu. |
@@ -97,6 +99,7 @@ Inside any mounted folder (`cd ~/SERVER-B/myapp`), `remote-dev` and `code .` aut
 `remote-dev doctor` runs at the end and says what, if anything, to fix. Then:
 
 ```bash
+remote-dev antigravity  # open the project in Antigravity IDE over SSH
 remote-dev code     # open the project in VS Code, on the server
 remote-dev help     # every command
 ```

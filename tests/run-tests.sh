@@ -57,6 +57,7 @@ case "$1" in
   --install-extension) case "$2" in *.vsix) echo remote-dev-kit.remote-dev-guard >>"$file";; *) echo "$2" >>"$file";; esac;;
   --uninstall-extension) grep -vxF "$2" "$file" >"$file.new"; mv "$file.new" "$file";;
 esac'
+    s antigravity-ide 'echo "${0##*/} $(printf "%q " "$@")" >>"$STUB_LOG"'
     s ptyxis 'echo "ptyxis $(printf "%q " "$@")" >>"$STUB_LOG"'
     s zenity 'echo "zenity $(printf "%q " "$@")" >>"$STUB_LOG"'
     s systemctl 'echo "systemctl $(printf "%q " "$@")" >>"$STUB_LOG"
@@ -139,7 +140,7 @@ check "extension not installed twice" "$([[ $(grep -c 'ms-vscode-remote.remote-s
 
 echo "Install: a different server is added alongside and starts from generic defaults"
 new_sandbox; printf '%s' "$SSH_CFG_EXISTING" >"$T/home/.ssh/config"
-installed_ok                                   # server 1: dev-server, project odoo/custom-addons, label "Contabo Odoo"
+installed_ok --remote-root /opt                # server 1 uses a custom remote root
 rdk "$ROOT/install.sh" --yes --no-mount --no-vscode --host box2 --hostname 203.0.113.9 --user dev >"$T/out" 2>&1; rc=$?
 C1=$T/home/.config/remote-dev-kit/servers/dev-server.conf
 C2=$T/home/.config/remote-dev-kit/servers/box2.conf
@@ -148,8 +149,8 @@ check "…host is the new one"                     "$(has "$C2" 'SSH_HOST="box2"
 check "…mount point is named after the alias"    "$(has "$C2" "LOCAL_MOUNT=\"$T/home/BOX2\""; echo $?)"
 check "…label is the alias, not the old label"   "$(has "$C2" 'LABEL="BOX2"'; echo $?)"
 check "…no default project from the old server"  "$(has "$C2" 'PROJECT=""'; echo $?)"
-check "…remote folder is not the old one"        "$(lacks "$C2" 'REMOTE_ROOT="/srv"'; echo $?)"
-check "…first server config is preserved"        "$([[ -f $C1 ]] && has "$C1" 'LABEL="Contabo Odoo"'; echo $?)"
+check "…remote folder defaults to /srv"        "$(has "$C2" 'REMOTE_ROOT="/srv"'; echo $?)"
+check "…first server config is preserved"        "$(has "$C1" 'REMOTE_ROOT="/opt"' && has "$C1" 'LABEL="Contabo Odoo"'; echo $?)"
 check "…tells the user it is adding alongside"   "$(has "$T/out" "Adding 'box2' alongside: dev-server"; echo $?)"
 check "…launchers use the new label (and keep the old)" "$(has "$T/home/.local/share/applications/remote-dev-box2-terminal.desktop" 'BOX2 Terminal' && has "$T/home/.local/share/applications/remote-dev-dev-server-terminal.desktop" 'Contabo Odoo Terminal'; echo $?)"
 rdk "$ROOT/install.sh" --yes --no-mount --no-vscode --host box2 >"$T/out" 2>&1
@@ -326,6 +327,11 @@ mount_stub
 
 echo "Right-click actions (Nautilus)"
 S="$H/.local/share/nautilus/scripts"
+mv "$T/stubs/antigravity-ide" "$T/stubs/antigravity-ide-snap.antigravity-ide"
+: >"$T/log"
+rdk NAUTILUS_SCRIPT_SELECTED_FILE_PATHS="$H/DEV-SERVER/odoo/custom-addons"$'\n' "$S/Open in Antigravity (Remote)" >"$T/out" 2>&1; rc=$?
+check "Antigravity Snap opens the selected folder over SSH" "$([[ $rc == 0 ]] && has "$T/log" "$(qs antigravity-ide-snap.antigravity-ide --new-window --remote ssh-remote+dev-server /srv/odoo/custom-addons)"; echo $?)"
+mv "$T/stubs/antigravity-ide-snap.antigravity-ide" "$T/stubs/antigravity-ide"
 : >"$T/log"
 rdk NAUTILUS_SCRIPT_SELECTED_FILE_PATHS="$H/DEV-SERVER/odoo/custom-addons"$'\n' "$S/Open in VS Code (Remote)" >"$T/out" 2>&1
 check "code: opens Remote-SSH on the right folder" "$(has "$T/log" "$(qs code --new-window --remote ssh-remote+dev-server /srv/odoo/custom-addons)"; echo $?)"
@@ -764,6 +770,14 @@ S="$H/.local/share/nautilus/scripts"
 check "Nautilus opens server 2 with its profile" "$(has "$T/log" "$(qs code --profile vs-profile --new-window --remote ssh-remote+box2 /opt/proj/app)"; echo $?)"
 : >"$T/log"; rdk NAUTILUS_SCRIPT_SELECTED_FILE_PATHS="$H/DEV-SERVER/odoo"$'\n' "$S/Open in VS Code (Remote)" >"$T/out" 2>&1
 check "Nautilus opens server 1 with default profile" "$(has "$T/log" "$(qs code --new-window --remote ssh-remote+dev-server /srv/odoo)"; echo $?)"
+
+mkdir -p "$H/BOX2/proj/my app"
+: >"$T/log"
+rdk NAUTILUS_SCRIPT_CURRENT_URI="file://$H/BOX2/proj/my%20app" "$S/Open in Antigravity (Remote)" >"$T/out" 2>&1; rc=$?
+check "Nautilus opens Antigravity on server 2 even when the folder has spaces" "$([[ $rc == 0 ]] && has "$T/log" "$(qs antigravity-ide --new-window --remote ssh-remote+box2 '/opt/proj/my app')"; echo $?)"
+: >"$T/log"
+rdk NAUTILUS_SCRIPT_CURRENT_URI="file://$T" "$S/Open in Antigravity (Remote)" >"$T/out" 2>&1; rc=$?
+check "Nautilus rejects Antigravity paths outside the configured mounts" "$([[ $rc != 0 ]] && lacks "$T/log" 'antigravity-ide --new-window'; echo $?)"
 
 # Explicit --server, label matching, REMOTE_DEV_SERVER, unknown server
 : >"$T/log"; rdk "$RD" --server box2 code >"$T/out" 2>&1

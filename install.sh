@@ -29,7 +29,7 @@ Connection
   --setup-key           create the key if missing and copy it to the server (asks for the password once)
 
 Layout
-  --remote-root DIR     remote folder to expose locally       (default: the remote $HOME)
+  --remote-root DIR     remote folder to expose locally       (default: /srv)
   --local-mount DIR     local mount point                     (default: ~/ plus the alias in capitals, e.g. ~/MY-SERVER)
   --project PATH        default project, relative to the remote folder (opened by the launchers)
   --label TEXT          name used in launcher titles          (default: the alias in capitals)
@@ -245,7 +245,7 @@ step_layout() {
         other=$(server_names_csv)
         [[ -z $other ]] || info "Adding '$SSH_HOST' alongside: $other. Each server gets its own folder, launchers and login mount."
     fi
-    ask REMOTE_ROOT "Remote folder to expose locally" "${DEF_REMOTE_ROOT:-${REMOTE_HOME:-/home/${SSH_USER:-user}}}"
+    ask REMOTE_ROOT "Remote folder to expose locally" "${DEF_REMOTE_ROOT:-/srv}"
     ask LOCAL_MOUNT "Local mount point" "${DEF_LOCAL_MOUNT:-$HOME/$up}"
     ask PROJECT "Default project, relative to the remote folder (empty = the folder itself)" "${DEF_PROJECT:-}"
     ask LABEL "Name used in launcher titles" "${DEF_LABEL:-$up}"
@@ -444,10 +444,11 @@ step_launchers() {
     step "6/9  Launchers and right-click actions"
     write_server_launchers "$SSH_HOST" "$LABEL"
     nautilus_script "Open in VS Code (Remote)" code
+    nautilus_script "Open in Antigravity (Remote)" antigravity
     nautilus_script "Open Remote Terminal Here" term
     command -v update-desktop-database >/dev/null 2>&1 && run update-desktop-database "$RDK_APPS_DIR" 2>/dev/null || true
     ok "Launchers: '$LABEL Terminal', '$LABEL VS Code' (application menu)"
-    ok "Files → right-click → Scripts → 'Open in VS Code (Remote)' / 'Open Remote Terminal Here'"
+    ok "Files → right-click → Scripts → 'Open in VS Code (Remote)' / 'Open in Antigravity (Remote)' / 'Open Remote Terminal Here'"
     info "If the Scripts menu doesn't show up yet, restart Files with: nautilus -q"
 }
 

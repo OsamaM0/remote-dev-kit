@@ -27,6 +27,7 @@ Which server a command uses: --server NAME (or REMOTE_DEV_SERVER), else the serv
 folder you are in (or whose folder PATH is in), else the default server.
 
 Open things
+  antigravity [PATH | -r REMOTE_PATH]  open Antigravity IDE over SSH on the folder
   code  [PATH | -r REMOTE_PATH]    open VS Code (Remote - SSH) on the folder
   term  [PATH | -r REMOTE_PATH]    open a new terminal window on the server, in the folder
   shell [PATH | -r REMOTE_PATH]    SSH into the folder in THIS terminal
@@ -127,6 +128,17 @@ open_code() {
     run "$REAL_CODE" "${pa[@]}" --new-window --remote "ssh-remote+$1" "$2"
 }
 
+open_antigravity() {
+    local editor
+    local snap_editor=antigravity-ide-snap.antigravity-ide
+    if ! editor=$(command -v antigravity-ide) && ! editor=$(command -v "$snap_editor"); then
+        # Files may launch scripts with a PATH that omits /snap/bin.
+        editor="/snap/bin/$snap_editor"
+        [[ -x $editor ]] || die "Antigravity IDE launcher not found. Install Antigravity IDE and make its CLI available in PATH."
+    fi
+    run "$editor" --new-window --remote "ssh-remote+$1" "$2"
+}
+
 # ---------------------------------------------------- target resolution ----
 REST_ARGS=()
 
@@ -168,6 +180,7 @@ parse_target() {
 no_rest() { ((${#REST_ARGS[@]} == 0)) || die "Unexpected arguments after --"; }
 
 # ------------------------------------------------------------ commands ----
+cmd_antigravity() { parse_target "$@"; no_rest; open_antigravity "$R_HOST" "$R_PATH"; }
 cmd_code()  { parse_target "$@"; no_rest; open_code "$R_HOST" "$R_PATH"; }
 cmd_term()  { parse_target "$@"; no_rest; open_terminal "$R_HOST" "$R_PATH"; }
 cmd_shell() { parse_target "$@"; no_rest; run ssh -t "$R_HOST" "$(remote_cd_cmd "$R_PATH")"; }
@@ -203,6 +216,7 @@ cmd_nautilus() {
     load_config
     resolve_local "$target" || die "$R_ERR"
     case $action in
+        antigravity) open_antigravity "$R_HOST" "$R_PATH" ;;
         code) open_code "$R_HOST" "$R_PATH" ;;
         term) open_terminal "$R_HOST" "$R_PATH" ;;
         *)    die "Unknown action: $action" ;;
@@ -491,10 +505,10 @@ cmd_doctor() {
         note "The folder is NOT mounted again after a restart (an sshfs mount does not survive one). Fix: remote-dev autostart on"
     fi
     local nf=0
-    for t in "Open in VS Code (Remote)" "Open Remote Terminal Here"; do
+    for t in "Open in VS Code (Remote)" "Open in Antigravity (Remote)" "Open Remote Terminal Here"; do
         [[ -x "$RDK_NAUTILUS_DIR/$t" ]] && nf=$((nf + 1))
     done
-    if ((nf == 2)); then pass "Right-click scripts installed"; else note "Right-click scripts missing — re-run ./install.sh"; fi
+    if ((nf == 3)); then pass "Right-click scripts installed"; else note "Right-click scripts missing — re-run ./install.sh"; fi
 
     echo
     if ((bad == 0)); then
@@ -977,6 +991,7 @@ main() {
         doctor)                   cmd_doctor "$@" ;;
         mount)                    cmd_mount "$@" ;;
         umount | unmount)         cmd_umount "$@" ;;
+        antigravity)              cmd_antigravity "$@" ;;
         code)                     cmd_code "$@" ;;
         term | terminal)          cmd_term "$@" ;;
         shell)                    cmd_shell "$@" ;;

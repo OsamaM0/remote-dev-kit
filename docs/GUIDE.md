@@ -387,7 +387,7 @@ The installer is **idempotent** (safe to re-run; it remembers your previous answ
 | Installed copy of the project (README, installer, tests, guard source) | `~/.local/share/remote-dev-kit/` |
 | Configuration | `~/.config/remote-dev-kit/servers/<alias>.conf` and `default` |
 | Application-menu launchers | `~/.local/share/applications/remote-dev-<alias>-terminal.desktop`, `remote-dev-<alias>-code.desktop` |
-| Files right-click scripts | `~/.local/share/nautilus/scripts/Open in VS Code (Remote)`, `Open Remote Terminal Here` |
+| Files right-click scripts | `~/.local/share/nautilus/scripts/` contains `Open in VS Code (Remote)`, `Open in Antigravity (Remote)`, and `Open Remote Terminal Here` |
 | VS Code extension | `remote-dev-kit.remote-dev-guard` in `~/.vscode/extensions/` (enabled in the default profile and the configured ones) |
 | Login-mount service (optional) | `~/.config/systemd/user/remote-dev-mount-<alias>.service` |
 | SSH alias (only if the installer created it) and the connection-sharing block | `~/.ssh/config`, between `# >>> remote-dev-kit … <<<` markers; backups: `~/.ssh/config.bak-remote-dev-kit-*`. Shared-connection sockets: `~/.ssh/cm/` |
@@ -409,7 +409,7 @@ remote-dev code -r /srv/apps    # any folder on the server
 The integrated terminal (Terminal → New Terminal) runs on the server, starting in the workspace root. The **first** connection installs VS Code Server into `~/.vscode-server` on the server (it needs internet access from the server). Extensions you use (Python, Docker…) must also be installed *on the server side*: open the Extensions panel and click **Install in SSH: dev-server**, or see [Tips](#tips) to automate it.
 
 ### 3. From Files (right-click)
-Open `~/DEV-SERVER/...` → right-click a folder (or the empty background of the current folder) → **Scripts** → **Open in VS Code (Remote)** or **Open Remote Terminal Here**. Selecting a *file* uses its parent folder.
+Open `~/DEV-SERVER/...` → right-click a folder (or the empty background of the current folder) → **Scripts** → **Open in VS Code (Remote)**, **Open in Antigravity (Remote)**, or **Open Remote Terminal Here**. Selecting a *file* uses its parent folder. The Antigravity action uses `antigravity-ide` on your PATH or the launcher from the `antigravity-ide-snap` package. Set up Remote SSH in Antigravity IDE before using the action. You can also run `remote-dev antigravity [PATH]`.
 
 ### 4. From any terminal
 ```bash
